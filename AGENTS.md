@@ -86,6 +86,14 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 - The agent's configuration is product, not state: keep `/home/*/.config/opencode/opencode.json` and
   `AGENTS.md`, and strip only `service.json`/`auth.json`. Excluding the whole directory shipped an
   image whose OpenCode never started `hayato mcp`.
+- Every path `DIST_EXCLUDES`/`dist_sanitize` strips is also asserted by `dist_assert_clean` (file or
+  non-empty directory fails), with a `tests/test-dist.sh` rejection case. That covers agent
+  credentials, shell histories, Connect identity/trust (`~/.local/share/hayato/connect`,
+  `~/.config/hayato/connect`), Cassette's `spotify.json`, keyrings, `/root/.cache`/`.local` and journal
+  files. Chromium is kept only as the shipped seed (`First Run`, `Local State`,
+  `Default/Preferences`, via `+ ` rules). Home entries outside `DIST_HOME_ALLOW` are named as a warning.
+- `make-release.sh` clears its own outputs (`*.deb`, `SHA256SUMS`, `<device>.img.xz`) in `$OUTDIR`
+  before staging, so a reused directory never publishes a stale package.
 - The build states `umask 022` (`build.sh`, `build-rootfs.sh`): a desktop user's `0002` reaches
   debootstrap and makes `/`, `/etc` and `/usr` `0775`, which `systemd-tmpfiles-setup` refuses to
   accept as the FHS layout.

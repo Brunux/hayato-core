@@ -53,9 +53,60 @@ for pattern in \
 	'/etc/machine-id' \
 	'/home/*/.local/share/opencode/' \
 	'/home/*/.config/opencode/service.json' \
-	'/home/*/.config/opencode/auth.json'; do
+	'/home/*/.config/opencode/auth.json' \
+	'/home/*/.config/hayato/connect/' \
+	'/home/*/.local/share/hayato/connect/' \
+	'/home/*/.config/hayato/cassette/spotify.json' \
+	'/home/*/.mozilla/' \
+	'/home/*/.local/share/keyrings/' \
+	'/root/.cache/' \
+	'/root/.local/' \
+	'/var/log/journal/*'; do
 	assert_true "excludes $pattern" grep -qxF "$pattern" "$EXCLUDES"
 done
+
+# The exclude file is what rsync reads: copy a used tree through it and check
+# what arrives (A-017, G-019). The seed Chromium profile stays, session state
+# does not.
+if command -v rsync >/dev/null 2>&1; then
+	USED="$TMP/used"
+	COPY="$TMP/copy"
+	mkdir -p "$USED/home/b/.config/chromium/Default/Network" \
+		"$USED/home/b/.config/hayato/connect" "$USED/home/b/.config/hayato/cassette" \
+		"$USED/home/b/.local/share/hayato/connect" "$USED/var/log/journal/abc" \
+		"$USED/root/.cache" "$COPY"
+	for f in 'First Run' 'Local State' 'Default/Preferences' 'Default/Login Data' \
+		'Default/Network/Cookies' 'Sessions'; do
+		printf x >"$USED/home/b/.config/chromium/$f"
+	done
+	printf x >"$USED/home/b/.config/hayato/wordmark.txt"
+	printf x >"$USED/home/b/.config/hayato/connect/devices.json"
+	printf x >"$USED/home/b/.config/hayato/cassette/spotify.json"
+	printf x >"$USED/home/b/.config/hayato/cassette/config.toml"
+	printf x >"$USED/home/b/.local/share/hayato/connect/identity.key"
+	printf x >"$USED/var/log/journal/abc/system.journal"
+	printf x >"$USED/root/.cache/x"
+	rsync -a --exclude-from="$EXCLUDES" "$USED"/ "$COPY"/
+	assert_true "rsync keeps the shipped Chromium seed" \
+		test -f "$COPY/home/b/.config/chromium/Default/Preferences"
+	assert_true "rsync keeps Chromium First Run" test -f "$COPY/home/b/.config/chromium/First Run"
+	assert_false "rsync drops Chromium saved passwords" test -e "$COPY/home/b/.config/chromium/Default/Login Data"
+	assert_false "rsync drops Chromium cookies" test -e "$COPY/home/b/.config/chromium/Default/Network"
+	assert_false "rsync drops Chromium sessions" test -e "$COPY/home/b/.config/chromium/Sessions"
+	assert_true "rsync keeps shipped Hayato config" test -f "$COPY/home/b/.config/hayato/wordmark.txt"
+	assert_false "rsync drops the Connect trust store" test -e "$COPY/home/b/.config/hayato/connect"
+	assert_false "rsync drops the Connect identity key" test -e "$COPY/home/b/.local/share/hayato/connect"
+	assert_false "rsync drops the Spotify token" test -e "$COPY/home/b/.config/hayato/cassette/spotify.json"
+	assert_true "rsync keeps the Cassette config" test -f "$COPY/home/b/.config/hayato/cassette/config.toml"
+	assert_false "rsync drops journal files" test -e "$COPY/var/log/journal/abc"
+	assert_true "rsync keeps the journal directory" test -d "$COPY/var/log/journal"
+	assert_false "rsync drops root's cache" test -e "$COPY/root/.cache"
+	# The copy is what dist_assert_clean sees in make-image.sh.
+	mkdir -p "$COPY/etc"
+	: >"$COPY/etc/machine-id"
+	expect_status 0 "a used tree copied through the excludes passes dist_assert_clean" \
+		bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$COPY'"
+fi
 
 # --- dist_sanitize removes the maintainer's state -------------------------
 SAN="$TMP/sanitize"
@@ -73,7 +124,25 @@ mkdir -p \
 	"$SAN/home/b/.cache/opencode" \
 	"$SAN/home/b/.config/opencode" \
 	"$SAN/var/log/journal" \
-	"$SAN/tmp/repo"
+	"$SAN/tmp/repo" \
+	"$SAN/home/b/.config/hayato/connect" \
+	"$SAN/home/b/.config/hayato/cassette" \
+	"$SAN/home/b/.local/share/hayato/connect" \
+	"$SAN/home/b/.config/chromium/Default/Network" \
+	"$SAN/home/b/.mozilla" \
+	"$SAN/root/.cache" \
+	"$SAN/root/.local"
+printf 'trust\n' >"$SAN/home/b/.config/hayato/connect/devices.json"
+printf 'token\n' >"$SAN/home/b/.config/hayato/cassette/spotify.json"
+printf 'cfg\n' >"$SAN/home/b/.config/hayato/cassette/config.toml"
+printf 'key\n' >"$SAN/home/b/.local/share/hayato/connect/identity.key"
+printf '{}\n' >"$SAN/home/b/.config/chromium/Default/Preferences"
+printf '{}\n' >"$SAN/home/b/.config/chromium/Local State"
+printf 'c\n' >"$SAN/home/b/.config/chromium/Default/Network/Cookies"
+printf 'p\n' >"$SAN/home/b/.config/chromium/Default/Login Data"
+printf 'p\n' >"$SAN/home/b/.mozilla/profiles.ini"
+printf 'j\n' >"$SAN/var/log/journal/system.journal"
+printf 'c\n' >"$SAN/root/.cache/x"
 printf '[wifi]\npsk=secret\n' >"$SAN/etc/NetworkManager/system-connections/home.nmconnection"
 printf 'state\n' >"$SAN/var/lib/NetworkManager/NetworkManager.state"
 printf 'key\n' >"$SAN/etc/ssh/ssh_host_ed25519_key"
@@ -118,6 +187,19 @@ assert_false "the OpenCode service password is gone" test -e "$SAN/home/b/.confi
 assert_false "the OpenCode auth file is gone" test -e "$SAN/home/b/.config/opencode/auth.json"
 assert_false "the bootstrap log is gone" test -e "$SAN/var/log/bootstrap.log"
 assert_false "the copied repository is gone" test -e "$SAN/tmp/repo"
+assert_false "the Connect trust store is gone" test -e "$SAN/home/b/.config/hayato/connect"
+assert_false "the Connect identity is gone" test -e "$SAN/home/b/.local/share/hayato/connect"
+assert_false "the Spotify token is gone" test -e "$SAN/home/b/.config/hayato/cassette/spotify.json"
+assert_true "the Cassette config stays" test -f "$SAN/home/b/.config/hayato/cassette/config.toml"
+assert_true "the Chromium seed preferences stay" test -f "$SAN/home/b/.config/chromium/Default/Preferences"
+assert_true "the Chromium seed Local State stays" test -f "$SAN/home/b/.config/chromium/Local State"
+assert_false "Chromium cookies are gone" test -e "$SAN/home/b/.config/chromium/Default/Network"
+assert_false "Chromium saved passwords are gone" test -e "$SAN/home/b/.config/chromium/Default/Login Data"
+assert_false "the Firefox profile is gone" test -e "$SAN/home/b/.mozilla"
+assert_false "journal files are gone" test -e "$SAN/var/log/journal/system.journal"
+assert_false "root's cache is gone" test -e "$SAN/root/.cache"
+expect_status 0 "a sanitized tree passes dist_assert_clean" \
+	bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$SAN'"
 
 # --- dist_assert_clean accepts a clean tree and rejects each leak ---------
 CLEAN="$TMP/clean"
@@ -148,6 +230,35 @@ check_rejected "a dbus machine-id is rejected" "mkdir -p '__TREE__/var/lib/dbus'
 check_rejected "an installation marker is rejected" "printf x >'__TREE__/etc/hayato/installation'"
 check_rejected "a non-empty root SSH directory is rejected" "mkdir -p '__TREE__/root/.ssh'; printf x >'__TREE__/root/.ssh/id'"
 check_rejected "a non-empty OpenCode database is rejected" "mkdir -p '__TREE__/home/b/.local/share/opencode'; printf x >'__TREE__/home/b/.local/share/opencode/db'"
+check_rejected "an OpenCode auth file is rejected" "mkdir -p '__TREE__/home/b/.config/opencode'; printf x >'__TREE__/home/b/.config/opencode/auth.json'"
+check_rejected "an OpenCode service password is rejected" "mkdir -p '__TREE__/home/b/.config/opencode'; printf x >'__TREE__/home/b/.config/opencode/service.json'"
+check_rejected "a Claude credential directory is rejected" "mkdir -p '__TREE__/home/b/.claude'; printf x >'__TREE__/home/b/.claude/creds'"
+check_rejected "a Codex directory is rejected" "mkdir -p '__TREE__/home/b/.codex'; printf x >'__TREE__/home/b/.codex/auth.json'"
+check_rejected "a gh token is rejected" "mkdir -p '__TREE__/home/b/.config/gh'; printf x >'__TREE__/home/b/.config/gh/hosts.yml'"
+check_rejected "a .netrc is rejected" "printf x >'__TREE__/home/b/.netrc'"
+check_rejected "git credentials are rejected" "printf x >'__TREE__/home/b/.git-credentials'"
+check_rejected "a shell history is rejected" "printf x >'__TREE__/home/b/.bash_history'"
+check_rejected "a user SSH key is rejected" "mkdir -p '__TREE__/home/b/.ssh'; printf x >'__TREE__/home/b/.ssh/id_ed25519'"
+check_rejected "a Connect trust store is rejected" "mkdir -p '__TREE__/home/b/.config/hayato/connect'; printf x >'__TREE__/home/b/.config/hayato/connect/devices.json'"
+check_rejected "a Connect identity key is rejected" "mkdir -p '__TREE__/home/b/.local/share/hayato/connect'; printf x >'__TREE__/home/b/.local/share/hayato/connect/identity.key'"
+check_rejected "a Spotify token is rejected" "mkdir -p '__TREE__/home/b/.config/hayato/cassette'; printf x >'__TREE__/home/b/.config/hayato/cassette/spotify.json'"
+check_rejected "Chromium cookies are rejected" "mkdir -p '__TREE__/home/b/.config/chromium/Default/Network'; printf x >'__TREE__/home/b/.config/chromium/Default/Network/Cookies'"
+check_rejected "a keyring is rejected" "mkdir -p '__TREE__/home/b/.local/share/keyrings'; printf x >'__TREE__/home/b/.local/share/keyrings/login.keyring'"
+check_rejected "journal files are rejected" "mkdir -p '__TREE__/var/log/journal/m'; printf x >'__TREE__/var/log/journal/m/system.journal'"
+check_rejected "root's cache is rejected" "mkdir -p '__TREE__/root/.cache'; printf x >'__TREE__/root/.cache/x'"
+
+# The shipped Chromium seed profile is product, not state.
+mkdir -p "$CLEAN/home/b/.config/chromium/Default"
+printf '{}\n' >"$CLEAN/home/b/.config/chromium/Default/Preferences"
+printf x >"$CLEAN/home/b/.config/chromium/First Run"
+expect_status 0 "the shipped Chromium seed passes dist_assert_clean" \
+	bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$CLEAN'"
+
+# Unknown home entries are named, not fatal (the deny-list cannot know them).
+mkdir -p "$CLEAN/home/b/.someapp"
+out="$(ROOTFS="$ROOTFS" WORK_DIR="$WORK_DIR" bash -c ". '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$CLEAN'" 2>&1)"
+assert_contains "$out" "/home/b/.someapp" "an unexpected home entry is named for review"
+rmdir "$CLEAN/home/b/.someapp"
 
 # An empty directory is the state sanitize leaves behind, so it must pass.
 mkdir -p "$CLEAN/root/.ssh" "$CLEAN/home/b/.cache/debian-aarch64" \
