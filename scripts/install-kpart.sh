@@ -77,19 +77,18 @@ if [ -n "${1:-}" ]; then
 	[ -f "$IMG" ] || die "not a file: $IMG"
 	log "Using the prebuilt kpart $IMG"
 else
-	# Pick the target kernel release when triggered by a package upgrade hook
-	# (TARGET_KERNEL_RELEASE), or the newest complete kernel in /boot, falling
-	# back to the currently running kernel (uname -r).
-	if [ -n "${TARGET_KERNEL_RELEASE:-}" ]; then
-		KERNEL_RELEASE="$TARGET_KERNEL_RELEASE"
+	# Always the newest complete kernel in /boot (boot_newest_kernel, the rule
+	# uefi and extlinux follow too), falling back to the running kernel.
+	# TARGET_KERNEL_RELEASE from a package hook is a hint only: honouring it
+	# made `update-initramfs -u -k all` (newest first) leave the oldest kernel
+	# in the kpart.
+	if KERNEL_RELEASE="$(boot_newest_kernel /)"; then
+		:
 	else
-		_newest_vmlinuz="$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -n1 || true)"
-		_newest_rel="${_newest_vmlinuz#/boot/vmlinuz-}"
-		if [ -n "$_newest_rel" ] && [ -d "/lib/modules/$_newest_rel" ] && [ -f "/boot/initrd.img-$_newest_rel" ]; then
-			KERNEL_RELEASE="$_newest_rel"
-		else
-			KERNEL_RELEASE="$(uname -r)"
-		fi
+		KERNEL_RELEASE="$(uname -r)"
+	fi
+	if [ -n "${TARGET_KERNEL_RELEASE:-}" ] && [ "$TARGET_KERNEL_RELEASE" != "$KERNEL_RELEASE" ]; then
+		log "TARGET_KERNEL_RELEASE=$TARGET_KERNEL_RELEASE is not the newest complete kernel; writing $KERNEL_RELEASE"
 	fi
 	export KERNEL_RELEASE
 	[ -d "/lib/modules/$KERNEL_RELEASE" ] || die "no /lib/modules/$KERNEL_RELEASE"
@@ -155,18 +154,34 @@ else
 fi
 [ "${CONFIRM:-}" = "yes" ] || die "refusing to write without CONFIRM=yes (CONFIRM=yes scripts/install-kpart.sh)"
 
+if kpart_matches "$IMG" "$PART"; then
+	log "$PART already holds this kpart; nothing to write"
+	exit 0
+fi
+
 # Keep a copy of what was there, so a bad image is recoverable without going
-# back to a microSD.
-BACKUP="$WORK_DIR/kpart-backup-$(date +%Y%m%d-%H%M%S).img"
+# back to a microSD. On the root filesystem, outside any cache, and only the
+# newest two: each copy is the whole 128 MiB partition.
+BACKUP_DIR="${KPART_BACKUP_DIR:-/var/lib/hayato/kpart-backups}"
+mkdir -p "$BACKUP_DIR"
+chmod 0700 "$BACKUP_DIR" 2>/dev/null || true
+BACKUP="$BACKUP_DIR/kpart-backup-$(date +%Y%m%d-%H%M%S).img"
 log "Backing up the current kernel partition to $BACKUP"
 log "  (recover with: dd if=$BACKUP of=$PART bs=1M conv=fsync)"
 dd if="$PART" of="$BACKUP" bs=1M 2>/dev/null
+kpart_prune_backups "$BACKUP_DIR" 2
 
+# Every kpart write is read back and compared; a partition that does not hold
+# the image gets the backup back before this reports anything.
 log "Writing the kpart"
-dd if="$IMG" of="$PART" bs=1M conv=fsync
-sync
-
-futility show "$PART" 2>/dev/null | grep -E 'Kernel partition|Header version|Body verification' ||
-	warn "could not re-read the kernel partition with futility"
+if ! kpart_write_verified "$IMG" "$PART"; then
+	warn "the kernel partition does not hold the new kpart; restoring $BACKUP"
+	if kpart_write_verified "$BACKUP" "$PART"; then
+		die "kpart write failed verification; the previous kernel partition was restored"
+	fi
+	die "kpart write failed and restoring $BACKUP failed too: do not reboot; retry with
+  dd if=$BACKUP of=$PART bs=1M conv=fsync"
+fi
+kpart_verify "$PART"
 
 log "Done. Reboot to run the new kernel; keep $BACKUP until it has booted."

@@ -2,6 +2,11 @@
 # Standard U-Boot / SBC extlinux.conf boot backend (GPT /boot + ext4 root).
 # Implements the uniform hayato-core boot_* interface.
 
+# Shared disk rails (partition enumeration, mounted/udisks2 refusal, label
+# and mount re-checks): the same ones depthcharge gets through lib-cgpt.sh.
+# shellcheck disable=SC1091
+. "${CORE_SCRIPTS_DIR:-$CORE_DIR/scripts}/lib-disk.sh"
+
 EXTLINUX_BOOT_MIB="${deviceinfo_boot_size_mib:-$BOOT_SIZE_MIB}"
 
 _extlinux_wait_parts() {
@@ -12,54 +17,17 @@ _extlinux_wait_parts() {
 	command -v udevadm >/dev/null 2>&1 && udevadm settle || sleep 2
 }
 
-_extlinux_ensure_part_node() {
-	local disk="$1" partn="$2" part="" sys="" devnum="" kname=""
-	part="$(lsblk -nro PATH,PARTN "$disk" 2>/dev/null | awk -v n="$partn" '$2 == n { print $1; exit }')"
-	if [ -n "$part" ] && [ -b "$part" ]; then
-		printf '%s\n' "$part"
-		return 0
-	fi
-	kname="$(basename "$disk")"
-	for sys in "/sys/block/${kname}/${kname}p${partn}" "/sys/block/${kname}/${kname}${partn}"; do
-		if [ -r "$sys/dev" ]; then
-			devnum="$(tr -d ' \t\r\n' <"$sys/dev")"
-			case "$disk" in
-			*[0-9]) part="${disk}p${partn}" ;;
-			*) part="${disk}${partn}" ;;
-			esac
-			if [ ! -b "$part" ] && [ -n "${devnum%:*}" ] && [ -n "${devnum#*:}" ]; then
-				mknod -m 0660 "$part" b "${devnum%:*}" "${devnum#*:}" 2>/dev/null || true
-			fi
-			if [ -b "$part" ]; then
-				printf '%s\n' "$part"
-				return 0
-			fi
-		fi
-	done
-	printf '%s\n' "$part"
-}
-
 _extlinux_parts() {
 	local disk="$1"
-	BOOT_PART="$(_extlinux_ensure_part_node "$disk" 1)"
-	ROOT_PART="$(_extlinux_ensure_part_node "$disk" 2)"
+	BOOT_PART="$(_ensure_part_node "$disk" 1)"
+	ROOT_PART="$(_ensure_part_node "$disk" 2)"
 	[ -n "$BOOT_PART" ] && [ -n "$ROOT_PART" ] || die "could not resolve extlinux partitions on $disk"
 	[ "$BOOT_PART" != "$disk" ] && [ "$ROOT_PART" != "$disk" ] ||
 		die "refusing to operate on whole disk $disk"
 }
 
 boot_release() {
-	local disk="$1" p
-	for p in "$disk" "${disk}p"* "${disk}"[0-9]*; do
-		[ -b "$p" ] || continue
-		if findmnt -rn -S "$p" >/dev/null 2>&1 || grep -qs "^$p " /proc/mounts; then
-			die "$p is mounted; unmount it first (udisksctl unmount -b $p)"
-		fi
-		swapoff "$p" 2>/dev/null || true
-	done
-	if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet udisks2 2>/dev/null; then
-		die "udisks2 is running; stop it first: sudo systemctl stop udisks2"
-	fi
+	disk_release "$1"
 }
 
 boot_layout_create() {
@@ -79,6 +47,11 @@ boot_layout_create() {
 boot_layout_mount() {
 	local disk="$1" mnt="$2"
 	_extlinux_parts "$disk"
+	disk_assert_label "$BOOT_PART" hayato_boot
+	disk_assert_label "$ROOT_PART" hayato_root
+	disk_assert_unmounted "$BOOT_PART" "$ROOT_PART"
+	command -v "mkfs.$BOOT_FS" >/dev/null ||
+		die "no mkfs.$BOOT_FS on this system; set BOOT_FS to a filesystem it can create"
 	log "Formatting $BOOT_PART ($BOOT_FS, label hayato_boot)"
 	"mkfs.$BOOT_FS" -F -q -L hayato_boot "$BOOT_PART" >/dev/null
 	BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
@@ -95,8 +68,10 @@ boot_layout_mount() {
 
 boot_layout_umount() {
 	local mnt="$1"
-	mountpoint -q "$mnt/boot" && umount "$mnt/boot" || true
-	mountpoint -q "$mnt" && umount "$mnt" || true
+	sync
+	if mountpoint -q "$mnt/boot"; then umount "$mnt/boot" || return 1; fi
+	if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
+	return 0
 }
 
 boot_write_fstab() {
@@ -113,20 +88,21 @@ boot_install() {
 	local boot="$rootfs/boot"
 	local vmlinuz initrd cmdline rel dtb_rel=""
 
-	vmlinuz="$(ls -1 "$boot"/vmlinuz-* 2>/dev/null | sort -V | tail -n1)"
-	[ -f "$vmlinuz" ] || die "no vmlinuz-* in $boot"
-	rel="$(basename "$vmlinuz")"
-	rel="${rel#vmlinuz-}"
+	rel="$(boot_newest_kernel "$rootfs")" ||
+		die "no complete kernel (vmlinuz-*, initrd.img-*) in $boot"
+	vmlinuz="$boot/vmlinuz-$rel"
 	initrd="$boot/initrd.img-$rel"
-	[ -f "$initrd" ] || die "no initrd.img-$rel in $boot"
 
 	cmdline="$(_boot_build_cmdline "$rootfs" "$cmdline_extra")"
 
 	if [ -n "${deviceinfo_dtb:-}" ] && [ -d "$boot/dtbs" ]; then
-		local dtb_count dtb_match
-		dtb_count="$(find "$boot/dtbs" -type f -path "$boot/dtbs/$deviceinfo_dtb" 2>/dev/null | wc -l)"
+		# One match is pinned with FDT; several variants are left to U-Boot's
+		# FDTDIR lookup by compatible (same .dtb-less glob as make-kpart).
+		local dtb_glob dtb_count dtb_match
+		dtb_glob="${deviceinfo_dtb%.dtb}"
+		dtb_count="$(find "$boot/dtbs" -type f -path "$boot/dtbs/$dtb_glob.dtb" 2>/dev/null | wc -l)"
 		if [ "$dtb_count" -eq 1 ]; then
-			dtb_match="$(find "$boot/dtbs" -type f -path "$boot/dtbs/$deviceinfo_dtb" 2>/dev/null | head -n1)"
+			dtb_match="$(boot_dtb_match "$boot/dtbs")"
 			dtb_rel="${dtb_match#"$boot/dtbs/"}"
 		fi
 	fi
@@ -150,16 +126,10 @@ boot_install() {
 }
 
 boot_update_running() {
-	local root_uuid extra="" tok
+	local root_uuid extra=""
 	root_uuid="$(findmnt -n -o UUID / 2>/dev/null || true)"
 	[ -n "$root_uuid" ] && extra="root=UUID=$root_uuid rootwait rw"
-	if [ -r /proc/cmdline ]; then
-		for tok in $(cat /proc/cmdline); do
-			case "$tok" in
-				resume=*|resume_offset=*) extra="${extra:+$extra }$tok" ;;
-			esac
-		done
-	fi
+	extra="${extra}$(boot_resume_args)"
 	boot_install / / "$extra"
 }
 

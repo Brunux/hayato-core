@@ -50,7 +50,16 @@ DESKTOP_REPO="${DESKTOP_REPO:-$(_find_subrepo "${HAYATO_DESKTOP_DIR:-}" desktop 
 if [ -n "${SUDO_USER:-}" ]; then
 	_invoking_home="$(getent passwd "$SUDO_USER" | cut -d: -f6 || echo "/home/$SUDO_USER")"
 else
-	_invoking_home="$HOME"
+	# ${HOME:-}: a dpkg hook started from a systemd unit may have no HOME, and
+	# `set -u` in the caller would end the boot sync before it began.
+	_invoking_home="${HOME:-/root}"
+fi
+# On a booted device (runtime copy in /usr/libexec/hayato) root without a sudo
+# caller is a package hook or a service: keep its scratch files in /var/tmp
+# instead of growing /root/.cache on the root filesystem.
+if [ -z "${BUILD_ROOT:-}" ] && [ -z "${SUDO_USER:-}" ] && [ "$_LIB_DIR" = /usr/libexec/hayato ] &&
+	[ "$(id -u 2>/dev/null || echo 1)" -eq 0 ]; then
+	BUILD_ROOT=/var/tmp/hayato
 fi
 BUILD_ROOT="${BUILD_ROOT:-${_invoking_home:-/root}/.cache/debian-aarch64}"
 WORK_DIR="$BUILD_ROOT/work"
@@ -320,7 +329,11 @@ KPART_START_SECTORS="${deviceinfo_cgpt_kpart_start:-8192}"
 KPART_SIZE_SECTORS="${deviceinfo_cgpt_kpart_size:-262144}"   # 128 MiB
 KPART_PATH="${deviceinfo_cgpt_kpart:-/boot/vmlinuz.kpart}"
 DEPTHCHARGE_ARCH="${deviceinfo_depthcharge_arch:-arm64}"
+# One convention for every backend: the glob without its extension. A trailing
+# `.dtb` (the _template style) is accepted and stripped, so make-kpart's
+# "$DTB_GLOB.dtb" and the uefi/extlinux lookups match the same files.
 DTB_GLOB="${deviceinfo_dtb:-}"
+DTB_GLOB="${DTB_GLOB%.dtb}"
 BOOT_SIZE_MIB="${BOOT_SIZE_MIB:-${deviceinfo_boot_size_mib:-512}}"
 BOOT_FS="${BOOT_FS:-${deviceinfo_boot_filesystem:-ext2}}"
 IMAGE_SIZE_MIB="${IMAGE_SIZE_MIB:-${deviceinfo_image_size_mib:-6144}}"
@@ -341,6 +354,56 @@ TIMEZONE="${TIMEZONE:-America/Mexico_City}"
 
 KERNEL_STAGE="${KERNEL_STAGE:-$WORK_DIR/kernel-stage-$KERNEL_FLAVOR}"
 KPART="${KPART:-$WORK_DIR/$DEVICE.vmlinuz.kpart}"
+
+# Print the newest *complete* kernel release in <rootfs>/boot: vmlinuz-<rel>
+# and initrd.img-<rel> both present, plus <rootfs>/lib/modules/<rel> when the
+# rootfs has a modules tree. Every backend boots this one and only this one
+# (depthcharge, uefi, extlinux alike), whatever order a package hook fires in:
+# `update-initramfs -u -k all` walks the kernels newest first, so honouring
+# the version a hook was called with would leave the oldest kernel bootable.
+# Returns 1 when there is no complete kernel.
+boot_newest_kernel() {
+	local rootfs="${1%/}" f rel newest=""
+	for f in $(ls -1 "$rootfs/boot"/vmlinuz-* 2>/dev/null | sort -V); do
+		rel="${f##*/vmlinuz-}"
+		[ -f "$rootfs/boot/initrd.img-$rel" ] || continue
+		if [ -d "$rootfs/lib/modules" ] && [ ! -d "$rootfs/lib/modules/$rel" ]; then
+			continue
+		fi
+		newest="$rel"
+	done
+	[ -n "$newest" ] || return 1
+	printf '%s\n' "$newest"
+}
+
+# Print the device's DTB under <dtbs_dir> matching deviceinfo_dtb (deterministic:
+# the first match in sorted order, so filesystem order never picks the board).
+boot_dtb_match() {
+	local dtbs="${1%/}" glob="${deviceinfo_dtb:-}"
+	glob="${glob%.dtb}"
+	[ -n "$glob" ] && [ -d "$dtbs" ] || return 0
+	find "$dtbs" -type f -path "$dtbs/$glob.dtb" 2>/dev/null | LC_ALL=C sort | head -n1
+}
+
+# Print the resume arguments a rebuilt boot entry carries, each with a leading
+# space. RESUME=yes|no means the same on every backend (install-kpart.sh
+# documents it): yes adds resume=LABEL=hayato_swap, no drops any resume=, and
+# unset carries the running command line's resume= and resume_offset= over.
+boot_resume_args() {
+	local tok out="" cmdline="${PROC_CMDLINE:-/proc/cmdline}"
+	case "${RESUME:-}" in
+	yes) printf ' resume=LABEL=hayato_swap\n'; return 0 ;;
+	no) return 0 ;;
+	esac
+	if [ -r "$cmdline" ]; then
+		for tok in $(cat "$cmdline"); do
+			case "$tok" in
+			resume=* | resume_offset=*) out="$out $tok" ;;
+			esac
+		done
+	fi
+	[ -z "$out" ] || printf '%s\n' "$out"
+}
 
 _boot_build_cmdline() {
 	local rootfs="${1:-/}" extra="${2:-}" base=""

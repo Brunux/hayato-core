@@ -39,7 +39,7 @@ for _b in "$CORE_DIR"/boot/*.sh; do
 	[ -f "$_b" ] || continue
 	install -m 0755 "$_b" "$PKG/usr/libexec/hayato/boot/$(basename "$_b")"
 done
-for _rt in lib.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
+for _rt in lib.sh lib-disk.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
 	make-kpart.sh backup-system.sh restore-system.sh wifi.sh check-system.sh check-core.sh hayato-apt.sh; do
 	[ -f "$CORE_DIR/scripts/$_rt" ] && install -m 0755 "$CORE_DIR/scripts/$_rt" "$PKG/usr/libexec/hayato/$_rt"
 done
@@ -107,42 +107,8 @@ EOF
 
 ln -sfn /dev/null "$PKG/etc/systemd/system/systemd-binfmt.service"
 
-cat >"$PKG/etc/kernel/postinst.d/zz-hayato-boot" <<'EOF'
-#!/bin/sh
-# Sync packaged DTBs and refresh the active boot partition / entry (depthcharge, uefi, extlinux).
-set -eu
-ver="${1:-}"
-case "$ver" in
-	*/* | *..*) exit 1 ;;
-esac
-if [ -n "$ver" ] && [ -d "/usr/lib/linux-image-$ver" ]; then
-	rm -rf /boot/dtbs
-	mkdir -p /boot/dtbs
-	cp -a "/usr/lib/linux-image-$ver/." /boot/dtbs/
-fi
-_root_id="$(stat -Lc %d:%i / 2>/dev/null || true)"
-_pid1_id="$(stat -Lc %d:%i /proc/1/root 2>/dev/null || true)"
-if [ -n "$_root_id" ] && [ -n "$_pid1_id" ] && [ "$_root_id" != "$_pid1_id" ]; then
-	exit 0
-fi
-if [ -n "$ver" ] && { [ ! -f "/boot/vmlinuz-$ver" ] || [ ! -f "/boot/initrd.img-$ver" ]; }; then
-	exit 0
-fi
-if [ -n "$ver" ] && [ -d /run ]; then
-	_sig="$(stat -c '%Y:%s' "/boot/vmlinuz-$ver" "/boot/initrd.img-$ver" 2>/dev/null | tr '\n' ' ' || true)"
-	_stamp="/run/hayato-boot-synced-$ver"
-	if [ -n "$_sig" ] && [ -f "$_stamp" ] && [ "$(cat "$_stamp" 2>/dev/null || true)" = "$_sig" ]; then
-		exit 0
-	fi
-fi
-if [ -x /usr/libexec/hayato/install-boot.sh ] && findmnt -n -o UUID / >/dev/null 2>&1; then
-	CONFIRM=yes TARGET_KERNEL_RELEASE="$ver" /usr/libexec/hayato/install-boot.sh
-	if [ -n "$ver" ] && [ -d /run ] && [ -n "${_sig:-}" ]; then
-		printf '%s' "$_sig" >"/run/hayato-boot-synced-$ver" 2>/dev/null || true
-	fi
-fi
-EOF
-chmod 0755 "$PKG/etc/kernel/postinst.d/zz-hayato-boot"
+# One source for the hook (scripts/zz-hayato-boot), shared with rootfs-setup.sh.
+install -m 0755 "$CORE_DIR/scripts/zz-hayato-boot" "$PKG/etc/kernel/postinst.d/zz-hayato-boot"
 install -m 0755 "$PKG/etc/kernel/postinst.d/zz-hayato-boot" "$PKG/etc/initramfs/post-update.d/zz-hayato-boot"
 chmod -R go-w "$PKG"
 
