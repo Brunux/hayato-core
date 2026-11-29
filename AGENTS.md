@@ -30,6 +30,12 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   `/etc/apt/sources.list.d/hayato.sources` (Cloudsmith APT repository + GitHub Releases
   `hayato-apt upgrade-from-github` fallback). `make-release.sh` stages all target `.deb` packages
   alongside `<device>.img.xz` into `$OUTDIR` and records them in `SHA256SUMS`.
+- Signed upgrade chain: `hayato-apt upgrade-from-github` fails closed. It installs nothing unless
+  `InRelease` verifies (`gpgv`, `gpg` fallback with `VALIDSIG`) against the shipped archive keyring,
+  `Packages` matches the signed `Release` SHA256, and every `.deb` matches its signed `Packages`
+  SHA256. `SHA256SUMS` is unsigned and only detects corruption. Release CI runs
+  `hayato-apt build-repo --require-signature`, which dies unless `InRelease` exists and verifies
+  against `apt/hayato-archive-keyring.gpg`: a published release always carries `InRelease`.
 
 ## Pluggable Boot Backend Contract (`boot/<type>.sh`)
 Selected via `deviceinfo_boot_type` (`depthcharge` default, `uefi`, or `extlinux`):
@@ -87,7 +93,8 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 ## Tests (`tests/`)
 - `bash tests/run.sh` runs the dependency-free shell suites for `lib.sh` (device discovery, kernel
   metadata, boot cmdline), `lib-dist.sh` (sanitization and leak checks), `lib-cgpt.sh` (GPT geometry,
-  partition resolution, fstab) and `wifi.sh` (profile import/export). Block devices, `cgpt`/`parted`,
+  partition resolution, fstab), `wifi.sh` (profile import/export) and `hayato-apt.sh` (a throwaway
+  GPG key signs a repository; tampered `.deb`/`Packages`/`InRelease` and wrong-key cases must fail). Block devices, `cgpt`/`parted`,
   `install -o root` and `need_root` are shimmed, so the suite runs unprivileged.
 - `.github/workflows/core.yml` and `./build.sh validate` run it; add a case there when a helper in
   those files gains a branch that a boot, image or Wi-Fi failure could hit.

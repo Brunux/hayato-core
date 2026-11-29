@@ -49,13 +49,93 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 	assert_contains "$(cat "$REPO_DIR/Release")" "Suite: forky" \
 		"Release metadata targets forky"
 
-	# Dry-run upgrade-from-github against a local directory with SHA256SUMS
+	# The unsigned repository builds (with a warning) but --require-signature,
+	# which release CI uses, refuses it.
+	expect_status 1 "build-repo --require-signature refuses an unsigned repository" \
+		env -u GNUPGHOME -u HAYATO_APT_GPG_PRIVATE_KEY \
+		bash "$ROOT/scripts/hayato-apt.sh" build-repo --require-signature "$REPO_DIR"
+	assert_false "no InRelease without a signing key" test -e "$REPO_DIR/InRelease"
+
+	# upgrade-from-github fails closed on an unsigned release (A-012).
 	(
 		cd "$REPO_DIR"
 		sha256sum *.deb >SHA256SUMS
 	)
-	up_out="$(bash "$ROOT/scripts/hayato-apt.sh" upgrade-from-github --dir "$REPO_DIR" --dry-run)"
-	assert_contains "$up_out" "hayato-core_" "upgrade-from-github matches hayato-core .deb"
+	expect_status 1 "upgrade-from-github refuses a release without InRelease" \
+		env HAYATO_APT_KEYRING_FILE="$KEY_FILE" \
+		bash "$ROOT/scripts/hayato-apt.sh" upgrade-from-github --dir "$REPO_DIR" --dry-run
+
+	# --- signed chain with a throwaway key ---------------------------------
+	if command -v gpg >/dev/null 2>&1; then
+		GH="$(mktemp -d /tmp/hayato-gpg-test.XXXXXX)"
+		OTHER="$(mktemp -d /tmp/hayato-gpg-other.XXXXXX)"
+		chmod 700 "$GH" "$OTHER"
+		trap 'GNUPGHOME="$GH" gpgconf --kill all 2>/dev/null; GNUPGHOME="$OTHER" gpgconf --kill all 2>/dev/null; rm -rf "$TMP" "$GH" "$OTHER"' EXIT
+		GNUPGHOME="$GH" gpg --batch --passphrase '' --quick-gen-key \
+			'Hayato Test <test@example.invalid>' ed25519 sign never >/dev/null 2>&1
+		GNUPGHOME="$OTHER" gpg --batch --passphrase '' --quick-gen-key \
+			'Other Key <other@example.invalid>' ed25519 sign never >/dev/null 2>&1
+		TEST_RING="$TMP/test-keyring.gpg"
+		OTHER_RING="$TMP/other-keyring.gpg"
+		GNUPGHOME="$GH" gpg --batch --export >"$TEST_RING"
+		GNUPGHOME="$OTHER" gpg --batch --export >"$OTHER_RING"
+		SECRET="$(GNUPGHOME="$GH" gpg --batch --armor --export-secret-keys)"
+
+		SIGNED="$TMP/signed-repo"
+		mkdir -p "$SIGNED"
+		cp "$cdeb" "$SIGNED/"
+		# The release ships this keyring; build-repo keeps one already present.
+		cp "$TEST_RING" "$SIGNED/hayato-archive-keyring.gpg"
+		expect_status 0 "build-repo --require-signature signs with the CI key" \
+			env -u GNUPGHOME HAYATO_APT_GPG_PRIVATE_KEY="$SECRET" \
+			bash "$ROOT/scripts/hayato-apt.sh" build-repo --require-signature "$SIGNED"
+		assert_true "InRelease is produced" test -s "$SIGNED/InRelease"
+		assert_true "Release.gpg is produced" test -s "$SIGNED/Release.gpg"
+
+		WRONG="$TMP/wrong-key-repo"
+		mkdir -p "$WRONG"
+		cp "$cdeb" "$WRONG/"
+		cp "$OTHER_RING" "$WRONG/hayato-archive-keyring.gpg"
+		expect_status 1 "build-repo --require-signature refuses a key that is not in the shipped keyring" \
+			env -u GNUPGHOME HAYATO_APT_GPG_PRIVATE_KEY="$SECRET" \
+			bash "$ROOT/scripts/hayato-apt.sh" build-repo --require-signature "$WRONG"
+
+		up() {
+			local dir="$1" ring="$2"
+			env HAYATO_APT_KEYRING_FILE="$ring" \
+				bash "$ROOT/scripts/hayato-apt.sh" upgrade-from-github --dir "$dir" --dry-run
+		}
+		up_out="$(up "$SIGNED" "$TEST_RING" 2>&1)"
+		assert_contains "$up_out" "hayato-core_" "upgrade-from-github matches hayato-core .deb from a signed release"
+		assert_contains "$up_out" "against the signed Packages index" "upgrade-from-github verifies each .deb"
+
+		expect_status 1 "upgrade-from-github refuses a release signed by another key" \
+			up "$SIGNED" "$OTHER_RING"
+		expect_status 1 "upgrade-from-github refuses a missing keyring" \
+			up "$SIGNED" "$TMP/no-such-keyring.gpg"
+
+		tamper() {
+			local name="$1"
+			rm -rf "$TMP/tamper"
+			cp -a "$SIGNED" "$TMP/tamper"
+			eval "$2"
+		}
+		tamper deb 'printf x >>"$TMP/tamper/$(basename "$cdeb")"; (cd "$TMP/tamper" && sha256sum *.deb >SHA256SUMS)'
+		expect_status 1 "upgrade-from-github refuses a tampered .deb even with a matching SHA256SUMS" \
+			up "$TMP/tamper" "$TEST_RING"
+		tamper packages 'printf "\n" >>"$TMP/tamper/Packages"'
+		expect_status 1 "upgrade-from-github refuses a Packages index that is not the signed one" \
+			up "$TMP/tamper" "$TEST_RING"
+		tamper inrelease 'sed -i "s/^Suite: .*/Suite: evil/" "$TMP/tamper/InRelease"'
+		expect_status 1 "upgrade-from-github refuses a modified InRelease" \
+			up "$TMP/tamper" "$TEST_RING"
+		tamper nopackages 'rm -f "$TMP/tamper/Packages"'
+		expect_status 1 "upgrade-from-github refuses a release without Packages" \
+			up "$TMP/tamper" "$TEST_RING"
+		tamper extra 'cp "$cdeb" "$TMP/tamper/hayato-extra_1.0_arm64.deb"'
+		expect_status 1 "upgrade-from-github refuses a .deb the signed index does not list" \
+			up "$TMP/tamper" "$TEST_RING"
+	fi
 fi
 
 finish
