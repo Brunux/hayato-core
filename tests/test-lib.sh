@@ -178,4 +178,26 @@ assert_false "a mounted ESP at /boot/efi is not overwritten" \
 assert_false "stale root files are deleted" test -e "$SYNC_DST/stale-root"
 assert_false "stale /boot files are deleted" test -e "$SYNC_DST/boot/stale-boot"
 
+# stage_device_overlay: devices/_common first, no-common opt-out, board wins.
+OVL="$TMP/overlay"
+mkdir -p "$OVL/repo/devices/_common/files/usr/libexec/hayato" "$OVL/repo/devices/_common/files/etc/hayato" \
+	"$OVL/board/files/etc/hayato"
+echo common >"$OVL/repo/devices/_common/files/usr/libexec/hayato/irq-balance"
+echo common >"$OVL/repo/devices/_common/files/etc/hayato/shared.conf"
+echo common >"$OVL/repo/devices/_common/files/etc/hayato/skipped.conf"
+echo board >"$OVL/board/files/etc/hayato/shared.conf"
+touch "$OVL/board/files/.keep"
+printf '# comment\netc/hayato/skipped.conf\n' >"$OVL/board/no-common"
+(
+	export BUILD_ROOT="$TMP/build-overlay" HAYATO_ALLOW_NO_DEVICE=1
+	unset DEVICE
+	# shellcheck disable=SC1091
+	. "$ROOT/scripts/lib.sh"
+	DEVICES_REPO="$OVL/repo" DEVICE_DIR="$OVL/board" stage_device_overlay "$OVL/out"
+)
+assert_true "the shared layer is staged" test -f "$OVL/out/usr/libexec/hayato/irq-balance"
+assert_eq "board" "$(cat "$OVL/out/etc/hayato/shared.conf")" "the board's file wins over the shared layer"
+assert_false "a no-common path is left out" test -e "$OVL/out/etc/hayato/skipped.conf"
+assert_false "the .keep placeholder is dropped" test -e "$OVL/out/.keep"
+
 finish

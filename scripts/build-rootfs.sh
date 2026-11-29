@@ -96,12 +96,11 @@ cp "$PACKAGES_DIR"/*.list "$ROOTFS/tmp/packages/"
 cp "$UI_DIR/packages.list" "$ROOTFS/tmp/packages/$UI.list"
 
 # Stage hardware-specific board files before the UI overlay so each layer owns its files.
+# The shared devices/_common layer goes first and the board's files win.
 rm -rf "$ROOTFS/tmp/device-files"
-if [ -d "$DEVICE_DIR/files" ]; then
-	cp -a "$DEVICE_DIR/files" "$ROOTFS/tmp/device-files"
-	chown -R root:root "$ROOTFS/tmp/device-files"
-	chmod -R u=rwX,go=rX "$ROOTFS/tmp/device-files"
-fi
+stage_device_overlay "$ROOTFS/tmp/device-files"
+chown -R root:root "$ROOTFS/tmp/device-files"
+chmod -R u=rwX,go=rX "$ROOTFS/tmp/device-files"
 
 # The UI file tree is staged aside; rootfs-setup.sh decides where it goes.
 # The staged copy is normalised to root:root because `cp -a` would otherwise

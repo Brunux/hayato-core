@@ -418,6 +418,36 @@ _boot_build_cmdline() {
 # Sync <src_rootfs> onto <dst_mnt> (mounted by boot_layout_mount) in two passes
 # so cross-filesystem hard links (e.g. Debian kernel /boot <-> /usr/lib/modules)
 # never trigger EXDEV under `rsync -H`, and a mounted FAT32 ESP at /boot/efi is untouched.
+# Stage the device overlay into <dest>: hayato-devices' shared layer
+# (devices/_common/files) first, minus the paths the board lists in
+# devices/<board>/no-common, then the board's own files on top (board wins).
+# Mirrors stage_device_files in hayato-devices' lib-devices.sh, so an image
+# and the hayato-device .deb carry the same files. Older devices checkouts
+# without _common stage the board files alone.
+stage_device_overlay() {
+	local dest="$1" common="" skip
+	[ -n "${DEVICE_DIR:-}" ] || die "stage_device_overlay: DEVICE_DIR is not loaded"
+	[ -n "${DEVICES_REPO:-}" ] && common="$DEVICES_REPO/devices/_common/files"
+	[ -n "$dest" ] && [ "$dest" != / ] || die "stage_device_overlay: refusing destination '$dest'"
+	mkdir -p "$dest"
+	if [ -n "$common" ] && [ -d "$common" ]; then
+		cp -a "$common/." "$dest/"
+		if [ -f "$DEVICE_DIR/no-common" ]; then
+			while read -r skip; do
+				case "$skip" in
+				'' | '#'*) continue ;;
+				/* | *..*) die "no-common: bad path '$skip'" ;;
+				esac
+				rm -rf "${dest:?}/$skip"
+			done <"$DEVICE_DIR/no-common"
+		fi
+	fi
+	if [ -d "$DEVICE_DIR/files" ]; then
+		cp -a "$DEVICE_DIR/files/." "$dest/"
+	fi
+	rm -f "$dest/.keep"
+}
+
 sync_rootfs_to_mount() {
 	local src="${1%/}" dst="${2%/}" excl_file="${3:-}"
 	local _stale_mounts

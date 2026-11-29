@@ -85,7 +85,11 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 - Destructive paths are bounded: `build-rootfs.sh` wipes only a `ROOTFS` strictly inside
   `WORK_DIR`, and `dist_sanitize` refuses `""` and `/`.
 - Overlay order in `rootfs-setup.sh`: `/tmp/device-files` first, then `/tmp/ui-files`. Never hardcode
-  board-specific services or IRQ pinning in `rootfs-setup.sh`.
+  board-specific services or IRQ pinning in `rootfs-setup.sh`. `build-rootfs.sh` fills
+  `/tmp/device-files` with `stage_device_overlay` (`lib.sh`): hayato-devices' shared
+  `devices/_common/files` first, minus the board's `no-common` paths, then the board's `files/` on
+  top. It mirrors `stage_device_files` in `lib-devices.sh`, so the image and the `hayato-device`
+  `.deb` carry the same files; change both together.
 - Install runtime helpers under `/usr/libexec/hayato/` (`install-emmc.sh`, `install-boot.sh`,
   `install-kpart.sh`, `make-kpart.sh`, `backup-system.sh`, `restore-system.sh`, `boot/`, `lib*.sh`,
   and modular checks under `/usr/libexec/hayato/check/{10-core,20-device,30-desktop}.sh`), with
