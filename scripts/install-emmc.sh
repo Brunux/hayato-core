@@ -117,6 +117,8 @@ rm -f "$MNT"/etc/ssh/ssh_host_*
 drop_live_sudoers "$MNT"
 printf '%s:%s\n' "$INSTALL_USER" "$INSTALL_PASSWORD" | chroot "$MNT" chpasswd ||
 	die "could not set $INSTALL_USER's password on $MNT"
+# The user now has a password of their own: the live marker must not follow.
+rm -f "$MNT/etc/hayato/default-password"
 unset INSTALL_PASSWORD
 
 # A rootfs that cannot be entered must never reach the kernel partition, or the

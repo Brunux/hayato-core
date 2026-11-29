@@ -139,18 +139,19 @@ fi
 # Sudo policy (core/AGENTS.md "Sudo and default-password policy"): passwordless
 # sudo is the live image's /etc/sudoers.d/90-hayato-live only, and an installed
 # system (/etc/hayato/installation) asks for the user's password.
+_mig=/usr/libexec/hayato/migrate-live-sudoers.sh
+[ -x "$_mig" ] || _mig="$(dirname "${BASH_SOURCE[0]}")/migrate-live-sudoers.sh"
 if [ -e /etc/hayato/installation ]; then
-	if [ "$(id -u)" -eq 0 ]; then
-		_nopw="$(grep -lxsF '%sudo ALL=(ALL) NOPASSWD:ALL' /etc/sudoers.d/* 2>/dev/null | tr '\n' ' ')"
-		if [ -n "$_nopw" ]; then
-			fail "installed system still grants passwordless sudo (${_nopw% }): remove it"
-		else
-			ok "sudo asks for a password on this installed system"
-		fi
-	elif sudo -k -n true 2>/dev/null; then
-		fail "installed system grants passwordless sudo: remove the live drop-in (/etc/sudoers.d/90-hayato-live or a 99-<user> NOPASSWD:ALL file)"
-	else
+	if [ "$(id -u)" -ne 0 ] && ! sudo -k -n true 2>/dev/null; then
 		ok "sudo asks for a password on this installed system"
+	else
+		# Passwordless right now (or root): ask the upgrade's own migration why.
+		_mig_out="$(asroot bash "$_mig" --dry-run 2>&1)"
+		case $? in
+		0) ok "sudo asks for a password on this installed system" ;;
+		2) warn "passwordless sudo kept: an account has no usable password ($(printf '%s' "$_mig_out" | head -1 | sed 's/^hayato-core: WARN: //'))" ;;
+		*) fail "installed system grants passwordless sudo: run $_mig (or reinstall hayato-core)" ;;
+		esac
 	fi
 else
 	info "live image: sudo is passwordless (/etc/sudoers.d/90-hayato-live) until installed"

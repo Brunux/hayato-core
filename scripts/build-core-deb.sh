@@ -38,7 +38,7 @@ for _b in "$CORE_DIR"/boot/*.sh; do
 	[ -f "$_b" ] || continue
 	install -m 0755 "$_b" "$PKG/usr/libexec/hayato/boot/$(basename "$_b")"
 done
-for _rt in lib.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
+for _rt in lib.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh migrate-live-sudoers.sh \
 	make-kpart.sh backup-system.sh restore-system.sh wifi.sh check-system.sh check-core.sh hayato-apt.sh; do
 	[ -f "$CORE_DIR/scripts/$_rt" ] && install -m 0755 "$CORE_DIR/scripts/$_rt" "$PKG/usr/libexec/hayato/$_rt"
 done
@@ -200,6 +200,11 @@ for _v in /usr/lib/pam.d/*; do
 	[ -f "\$_v" ] || continue
 	[ -e "/etc/pam.d/\${_v##*/}" ] || install -m 0644 "\$_v" "/etc/pam.d/\${_v##*/}"
 done
+# Installed systems lose passwordless sudo on upgrade (owner decision round 2):
+# the old 99-<user> file and any live-rule copy go, unless an account has no
+# usable password (the script keeps it and warns). The live image is untouched.
+/usr/libexec/hayato/migrate-live-sudoers.sh || true
+
 # Superseded by the whole-unit override above (a drop-in cannot reset After=).
 rm -f /etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf
 rmdir /etc/systemd/system/systemd-user-sessions.service.d 2>/dev/null || true

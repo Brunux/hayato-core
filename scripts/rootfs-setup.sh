@@ -161,6 +161,19 @@ if ! id "$USERNAME" >/dev/null 2>&1; then
 	useradd -m -s /bin/bash -G sudo,video,audio,input,render,netdev,plugdev "$USERNAME"
 	echo "$USERNAME:$USERPASS" | chpasswd
 fi
+# Marker contract (core/AGENTS.md "Sudo and default-password policy"): this
+# file means "the account still has the live default password". Settings reads
+# it to warn before enabling SSH, deletes it after a successful password change,
+# and no installer copies it to a target.
+if [ "$USERPASS" = debian ]; then
+	install -d -m 0755 /etc/hayato
+	printf '# %s still has the live default password; removed when it changes.\n' "$USERNAME" \
+		>/etc/hayato/default-password
+	chown root:root /etc/hayato/default-password
+	chmod 0644 /etc/hayato/default-password
+else
+	rm -f /etc/hayato/default-password
+fi
 chmod 0700 "/home/$USERNAME" 2>/dev/null || true
 # Passwordless sudo is a LIVE-IMAGE-ONLY policy (core/AGENTS.md "Sudo and
 # default-password policy"): it lives in this one named drop-in so every
