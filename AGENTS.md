@@ -30,6 +30,10 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   `/etc/apt/sources.list.d/hayato.sources` (Cloudsmith APT repository + GitHub Releases
   `hayato-apt upgrade-from-github` fallback). `make-release.sh` stages all target `.deb` packages
   alongside `<device>.img.xz` into `$OUTDIR` and records them in `SHA256SUMS`.
+- `hayato-core` declares `Depends` for the tools its scripts need (each one must also be in
+  `packages/base.list`, because the image build installs it with `dpkg -i`), `Recommends` the
+  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl, resume, depthcharge-tools,
+  `hayato.sources`) in `DEBIAN/conffiles`; the `zz-hayato-boot` hooks are not conffiles.
 - Signed upgrade chain: `hayato-apt upgrade-from-github` fails closed. It installs nothing unless
   `InRelease` verifies (`gpgv`, `gpg` fallback with `VALIDSIG`) against the shipped archive keyring,
   `Packages` matches the signed `Release` SHA256, and every `.deb` matches its signed `Packages`

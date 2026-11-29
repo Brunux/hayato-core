@@ -55,6 +55,9 @@ parted
 # rsync: `hayato installer` (and fallback install-emmc.sh) copies the running
 # system to internal storage with it, so it must exist on the device.
 rsync
+# gpgv: `hayato-apt upgrade-from-github` verifies the release InRelease with it
+# and refuses to install anything without it (hayato-core Depends on it).
+gpgv
 
 # diagnostics
 # iw: the wireless interface and regulatory domain are otherwise invisible to

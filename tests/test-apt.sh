@@ -39,6 +39,17 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 		"hayato-core .deb ships hayato-apt in /usr/sbin (sudo PATH)"
 	assert_contains "$(dpkg-deb -c "$cdeb")" "./usr/share/keyrings/hayato-archive-keyring.gpg" \
 		"hayato-core .deb ships the APT archive keyring"
+	ctrl="$(dpkg-deb -f "$cdeb" Depends)"
+	for dep in rsync e2fsprogs dosfstools parted kmod initramfs-tools gpgv; do
+		assert_contains "$ctrl" "$dep" "hayato-core Depends on $dep"
+		assert_true "$dep (a Depends) is in packages/base.list" grep -qx "$dep" "$ROOT/packages/base.list"
+	done
+	assert_contains "$(dpkg-deb -f "$cdeb" Recommends)" "depthcharge-tools" \
+		"hayato-core Recommends the depthcharge tools"
+	conff="$(dpkg-deb --ctrl-tarfile "$cdeb" | tar -xO ./conffiles)"
+	assert_contains "$conff" "/etc/sysctl.d/90-zram-emmc.conf" "sysctl tuning is a conffile"
+	assert_contains "$conff" "/etc/systemd/zram-generator.conf" "zram tuning is a conffile"
+	assert_not_contains "$conff" "zz-hayato-boot" "the boot hooks are not conffiles"
 
 	bash "$ROOT/scripts/hayato-apt.sh" build-repo "$REPO_DIR" >/dev/null
 	assert_true "Packages index is generated" test -s "$REPO_DIR/Packages"
