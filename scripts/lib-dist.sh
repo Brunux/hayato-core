@@ -114,6 +114,17 @@ dist_write_excludes() {
 	printf '%s\n' "$DIST_EXCLUDES" | sed '/^$/d' >"$1"
 }
 
+# dist_clear_outputs <outdir> <device>: remove what a previous make-release run
+# left in a reused output directory, so an old package version or another
+# kernel flavor's .deb is never staged and checksummed again (A-019). Only the
+# files make-release.sh writes are touched; anything else in the directory stays.
+dist_clear_outputs() {
+	_o="${1%/}"
+	[ -n "$_o" ] && [ -n "${2:-}" ] || die "dist_clear_outputs: usage: dist_clear_outputs <outdir> <device>"
+	[ -d "$_o" ] || return 0
+	rm -f "$_o"/*.deb "$_o/SHA256SUMS" "$_o/$2.img" "$_o/$2.img.xz"
+}
+
 # Make sure the state above is absent from a rootfs tree (an image mount or a
 # staging tree), for callers that did not use DIST_EXCLUDES. Destructive by
 # design: it runs on a copy, never on $ROOTFS.

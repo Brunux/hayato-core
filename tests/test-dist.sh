@@ -108,6 +108,22 @@ if command -v rsync >/dev/null 2>&1; then
 		bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$COPY'"
 fi
 
+# --- dist_clear_outputs empties a reused release directory (A-019) ------
+OUT="$TMP/release-out"
+mkdir -p "$OUT"
+for f in hayato-core_0.6.0-1hayato1_arm64.deb linux-image-hayato-other_1_arm64.deb SHA256SUMS \
+	google-asurada.img google-asurada.img.xz notes.txt google-kukui.img.xz; do
+	printf x >"$OUT/$f"
+done
+dist_clear_outputs "$OUT" google-asurada
+assert_eq "" "$(ls "$OUT"/*.deb 2>/dev/null)" "stale .deb packages are removed"
+assert_false "the old SHA256SUMS is removed" test -e "$OUT/SHA256SUMS"
+assert_false "the old image is removed" test -e "$OUT/google-asurada.img.xz"
+assert_true "unrelated files stay" test -f "$OUT/notes.txt"
+assert_true "another device's image stays" test -f "$OUT/google-kukui.img.xz"
+expect_status 0 "a missing output directory is not an error" \
+	bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_clear_outputs '$TMP/nope' x"
+
 # --- dist_sanitize removes the maintainer's state -------------------------
 SAN="$TMP/sanitize"
 mkdir -p \
