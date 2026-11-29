@@ -23,7 +23,13 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   `/etc/kernel/postinst.d/zz-hayato-boot` + `/etc/initramfs/post-update.d/zz-hayato-boot` after
   `apt upgrade` across all boot backends including `depthcharge`, which deduplicates consecutive
   postinst/initramfs triggers via `/run/hayato-boot-synced-<ver>` and forwards
-  `TARGET_KERNEL_RELEASE` to `install-kpart.sh`).
+  `TARGET_KERNEL_RELEASE` to `install-kpart.sh` as a hint only). The hook has one source,
+  `scripts/zz-hayato-boot` (installed by `build-core-deb.sh` and `rootfs-setup.sh`): it syncs only
+  the newest complete kernel, and **boot hooks never fail the package transaction** (a failed sync
+  warns, leaves no stamp and exits 0, so `linux-image-*` stays configurable).
+- On a booted device, root without `SUDO_USER` (package hooks, services) uses
+  `BUILD_ROOT=/var/tmp/hayato`, and `HOME` may be unset; kpart backups live in
+  `/var/lib/hayato/kpart-backups/` (newest two kept).
 - In-place `.deb` distribution (`scripts/build-core-deb.sh`, `scripts/install-core.sh`,
   `scripts/hayato-apt.sh`, and `apt/`): `hayato-core` packages `/usr/libexec/hayato/`, tuning drop-ins,
   `zz-hayato-boot` hooks, `/usr/share/keyrings/hayato-archive-keyring.gpg`, and
@@ -48,6 +54,25 @@ image/SD syncs (`sync_rootfs_to_mount` in `lib.sh`) sync `/` (`--exclude=/boot`)
 partition (`extlinux`/`depthcharge`) never trigger `EXDEV`, and `boot_install` populates `/boot` or
 `/boot/efi` afterward.
 
+Shared backend rules:
+- Every backend boots the **newest complete kernel** (`boot_newest_kernel` in `lib.sh`: vmlinuz +
+  initrd + modules, `sort -V`), whatever version a hook was called with; `update-initramfs -k all`
+  runs newest first.
+- `uefi` keeps one rollback slot, `hayato-prev.conf`, moved only when the active kernel changes; a
+  repeated sync of the same kernel keeps it, and the ESP prune deletes only files neither entry
+  references.
+- `deviceinfo_dtb` is a glob with or without `.dtb` (normalised); uefi picks the first sorted match,
+  extlinux pins one match with `FDT` and falls back to `FDTDIR`.
+- `RESUME=yes|no` means the same on all backends (`boot_resume_args`).
+- Disk rails live once in `scripts/lib-disk.sh` (all three backends): partitions are enumerated by
+  the kernel (`lsblk -nrpo PATH`), never by a `${disk}[0-9]*` name glob; labels and mounts are
+  re-checked before `mkfs`; "is this the running root?" goes through the block layer
+  (`disk_holds_root`), not a name prefix.
+- `boot_layout_umount` returns umount's status (only EXIT traps add `|| true`); any script that calls
+  `boot_layout_mount` traps `boot_layout_umount` on EXIT.
+- Every kpart write is read back and compared (`kpart_write_verified`); `install-kpart.sh` restores
+  its backup when the compare fails.
+
 Keep `lib-cgpt.sh` / ChromeOS GPT safeguards intact inside `boot/depthcharge.sh`: always resolve
 partitions by `PARTN` + `PARTLABEL` (falling back to `/sys/block/<disk>/<part>/dev` + `mknod` and
 `blkid -s PARTLABEL` when building loop images inside a container without a container-side `udevd`),
@@ -57,6 +82,8 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 - Never `rsync /` or chown existing `/` system trees recursively (preserves setuid bits and `root:root`
   `0755` on `/`, `/etc`, `/usr` required by `systemd-tmpfiles-setup`). Stage overlays under `/tmp/`
   chown'd `0:0` and copy interior entries with `(cd ... && cp -a . /)`.
+- Destructive paths are bounded: `build-rootfs.sh` wipes only a `ROOTFS` strictly inside
+  `WORK_DIR`, and `dist_sanitize` refuses `""` and `/`.
 - Overlay order in `rootfs-setup.sh`: `/tmp/device-files` first, then `/tmp/ui-files`. Never hardcode
   board-specific services or IRQ pinning in `rootfs-setup.sh`.
 - Install runtime helpers under `/usr/libexec/hayato/` (`install-emmc.sh`, `install-boot.sh`,
@@ -89,5 +116,9 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
   metadata, boot cmdline), `lib-dist.sh` (sanitization and leak checks), `lib-cgpt.sh` (GPT geometry,
   partition resolution, fstab) and `wifi.sh` (profile import/export). Block devices, `cgpt`/`parted`,
   `install -o root` and `need_root` are shimmed, so the suite runs unprivileged.
+- `tests/test-boot.sh` is the boot witness: the backend contract, `boot_newest_kernel`, a repeated
+  uefi sync keeping the previous kernel, the `zz-hayato-boot` hook (`-k all` ordering, stamp,
+  failure exits 0), `lib-disk.sh` rails and the verified kpart write. Each boot backend keeps a
+  `boot_install` witness there.
 - `.github/workflows/core.yml` and `./build.sh validate` run it; add a case there when a helper in
   those files gains a branch that a boot, image or Wi-Fi failure could hit.
