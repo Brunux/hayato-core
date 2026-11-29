@@ -11,31 +11,53 @@
 set -u
 
 SUMMARY_ONLY=0
+# Flags may come before or after the repository path: collect the positional
+# arguments explicitly (a `shift` inside `for arg in "$@"` drops the wrong one).
+_args=()
 for arg in "$@"; do
 	case "$arg" in
 		--help|-h)
 			sed -n '2,9p' "$0" | cut -c3-
 			exit 0
 			;;
-		--summary)
-			SUMMARY_ONLY=1
-			shift
-			;;
+		--summary) SUMMARY_ONLY=1 ;;
+		*) _args+=("$arg") ;;
 	esac
 done
+set -- "${_args[@]+"${_args[@]}"}"
 
 _self="$(cd "$(dirname "$0")" && pwd)"
 
+# As root, run the report as the user who owns the graphical session, so the
+# session checks see that user's $HOME and runtime dir. swayfx names its socket
+# wayland-1 or wayland-2 (wayland-0 is rarely the one), so any wayland-N socket,
+# or a sway IPC socket, marks the owner.
+_SESSION_FOUND=0
 if [ "$(id -u)" -eq 0 ] && [ -z "${_CHECK_SYSTEM_REEXEC:-}" ]; then
-	for _p in /run/user/*; do
+	for _p in "${_CHECK_SYSTEM_RUN_USER:-/run/user}"/*; do
+		[ -d "$_p" ] || continue
 		_uid="${_p##*/}"
-		[ -S "$_p/wayland-0" ] || continue
+		_wl="" _sock=""
+		for _s in "$_p"/wayland-[0-9]*; do
+			case "$_s" in *.lock) continue ;; esac
+			[ -S "$_s" ] && _wl="${_s##*/}" && break
+		done
+		for _s in "$_p"/sway-ipc.*.sock; do
+			[ -S "$_s" ] && _sock="$_s" && break
+		done
+		[ -n "$_wl" ] || [ -n "$_sock" ] || continue
 		_user="$(id -nu "$_uid" 2>/dev/null || true)"
 		[ -n "$_user" ] || continue
+		_env="XDG_RUNTIME_DIR=$(printf '%q' "$_p")"
+		[ -n "$_wl" ] && _env="$_env WAYLAND_DISPLAY=$(printf '%q' "$_wl")"
+		[ -n "$_sock" ] && _env="$_env SWAYSOCK=$(printf '%q' "$_sock")"
+		_pass=()
+		[ "$SUMMARY_ONLY" = 1 ] && _pass+=(--summary)
 		exec env _CHECK_SYSTEM_REEXEC=1 su - "$_user" -c \
-			"XDG_RUNTIME_DIR='$_p' WAYLAND_DISPLAY=wayland-0 $(printf '%q ' "$0" "$@")"
+			"$_env $(printf '%q ' "$0" "${_pass[@]+"${_pass[@]}"}" "$@")"
 	done
 fi
+[ "$(id -u)" -ne 0 ] || [ -n "${_CHECK_SYSTEM_REEXEC:-}" ] || _SESSION_FOUND=none
 
 REPO="${1:-$(cd "$_self/.." 2>/dev/null && pwd)}"
 CORE_REPO=""
@@ -123,7 +145,14 @@ _desktop_fallback="${DESKTOP_REPO:+$DESKTOP_REPO/scripts/check-desktop.sh}"
 
 _run_hook "core"    "/usr/libexec/hayato/check/10-core.sh"    "$_core_fallback"
 _run_hook "device"  "/usr/libexec/hayato/check/20-device.sh"  "$_device_fallback"
-_run_hook "desktop" "/usr/libexec/hayato/check/30-desktop.sh" "$_desktop_fallback"
+if [ "$_SESSION_FOUND" = none ]; then
+	# Root with no graphical session to run as: the desktop witness would read
+	# /root's config and runtime dir and report a dozen false session FAILs.
+	section "Desktop"
+	info "checks run as root with no graphical session: session checks skipped (run as the session user)"
+else
+	_run_hook "desktop" "/usr/libexec/hayato/check/30-desktop.sh" "$_desktop_fallback"
+fi
 
 # ---------------------------------------------------------------------------
 section "Declared packages"
