@@ -282,6 +282,16 @@ mkdir -p "$CLEAN/root/.ssh" "$CLEAN/home/b/.cache/debian-aarch64" \
 expect_status 0 "empty leftover directories still pass dist_assert_clean" \
 	bash -c "ROOTFS='$ROOTFS' WORK_DIR='$WORK_DIR' . '$ROOT/scripts/lib-dist.sh'; dist_assert_clean '$CLEAN'"
 
+# --- backup-system.sh writes its secret-carrying archives 0600 (A-024) ----
+# The script needs root and real disks, so this is a static witness: the umask
+# is set before the first archive, and the README it writes warns about secrets.
+B="$ROOT/scripts/backup-system.sh"
+umask_line="$(grep -n '^umask 077$' "$B" | head -n1 | cut -d: -f1)"
+archive_line="$(grep -n '^archive "' "$B" | head -n1 | cut -d: -f1)"
+assert_true "backup-system.sh sets umask 077" test -n "$umask_line"
+assert_true "the umask precedes the first archive" test "${umask_line:-99999}" -lt "${archive_line:-0}"
+assert_true "the backup README warns that it holds secrets" grep -q 'This backup holds secrets' "$B"
+
 # --- dist_assert_no_profile_bytes searches the artifact's bytes -----------
 PROFILE_ROOTFS="$TMP/profile-rootfs"
 mkdir -p "$PROFILE_ROOTFS/etc/NetworkManager/system-connections"

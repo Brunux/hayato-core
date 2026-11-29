@@ -35,8 +35,14 @@
 #
 # sgdisk (package gptfdisk) is optional but without it the GPT is only recorded as
 # a transcript instead of a restorable backup; pigz makes the tars much faster.
+#
+# The rootfs tar carries secrets on purpose (Wi-Fi PSKs, SSH host and user keys,
+# agent sign-ins): a restore must bring the machine back as it was. The archives
+# are created 0600 (umask 077), but exFAT has no Unix permissions and the tars are
+# not encrypted, so the backup disk itself is the credential: keep it like one.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+umask 077
 
 DEST="${1:-}"
 [ -n "$DEST" ] || die "usage: backup-system.sh <destination-directory>"
@@ -175,6 +181,13 @@ Taken from the running system on $(date -Is) with \`scripts/backup-system.sh\` f
 | \`$HOST-rootfs.tar.gz\` | the root filesystem, /boot excluded |
 | \`.backup-excludes.txt\` | what was deliberately left out (caches, build dirs, logs): all regenerable |
 | SHA256SUMS | hashes of the archives and the kernel partition |
+
+**This backup holds secrets.** \`$HOST-rootfs.tar.gz\` contains the Wi-Fi
+passwords (\`/etc/NetworkManager/system-connections\`), the SSH host keys and
+\`~/.ssh\`, and the sign-ins of the tools on this machine. The archives are not
+encrypted and exFAT has no permissions, so anyone holding this disk can read
+them: store it like a key, or encrypt the archives
+(\`gpg -c $HOST-rootfs.tar.gz\`) before it leaves your hands.
 
 The tars are gzip so macOS' own \`tar\` can read them; the filesystem they sit on
 (exFAT) cannot hold a Linux root filesystem by itself.
