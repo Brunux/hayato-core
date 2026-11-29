@@ -10,6 +10,12 @@
 #
 # WARNING: DESTROYS the existing eMMC contents (that is where Nura lives).
 # Run it from the microSD-booted Debian system with CONFIRM=yes.
+#
+# The installed system requires a password for sudo (core/AGENTS.md "Sudo and
+# default-password policy"): the live image's passwordless drop-in is removed
+# from the copy and the user gets a new password, asked on the terminal before
+# anything is erased, or read from the first line of INSTALL_PASSWORD_FILE.
+# INSTALL_USER names the account (default: the user who ran sudo, else uid 1000).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 . "$BOOT_BACKEND"
@@ -19,6 +25,7 @@ BLOCK="${DEVICE_BLOCK:-${deviceinfo_install_target:-/dev/mmcblk0}}"
 if [ "$(id -u)" -ne 0 ]; then
 	exec sudo -n DEVICE="$DEVICE" DEVICE_BLOCK="$BLOCK" \
 		BOOT_SIZE_MIB="$BOOT_SIZE_MIB" BOOT_FS="$BOOT_FS" CONFIRM="${CONFIRM:-}" \
+		INSTALL_USER="${INSTALL_USER:-$(id -nu)}" INSTALL_PASSWORD_FILE="${INSTALL_PASSWORD_FILE:-}" \
 		HAYATO_ROOT_DIR="${REPO_DIR:-}" HAYATO_DEVICES_DIR="${DEVICES_REPO:-}" \
 		HAYATO_DESKTOP_DIR="${DESKTOP_REPO:-}" \
 		"$(readlink -f "$0")" "$@"
@@ -40,6 +47,28 @@ log "About to ERASE and install $DEVICE on $BLOCK"
 log "  running root: $ROOT_SRC (kernel $KERNEL_RELEASE)"
 lsblk "$BLOCK"
 [ "${CONFIRM:-}" = "yes" ] || die "refusing to continue without CONFIRM=yes"
+
+# The account and its new password are settled before anything is erased, so a
+# missing answer can never leave a half-written disk behind.
+INSTALL_USER="${INSTALL_USER:-${SUDO_USER:-$(getent passwd 1000 | cut -d: -f1)}}"
+[ -n "$INSTALL_USER" ] && [ "$INSTALL_USER" != root ] &&
+	getent passwd "$INSTALL_USER" >/dev/null ||
+	die "no user to install for: set INSTALL_USER=<name>"
+if [ -n "${INSTALL_PASSWORD_FILE:-}" ]; then
+	[ -r "$INSTALL_PASSWORD_FILE" ] || die "cannot read INSTALL_PASSWORD_FILE=$INSTALL_PASSWORD_FILE"
+	IFS= read -r INSTALL_PASSWORD <"$INSTALL_PASSWORD_FILE" || true
+elif [ -t 0 ]; then
+	IFS= read -r -s -p "New password for $INSTALL_USER on the installed system: " INSTALL_PASSWORD
+	echo
+	IFS= read -r -s -p "Repeat it: " _again
+	echo
+	[ "$INSTALL_PASSWORD" = "$_again" ] || die "the passwords do not match"
+	unset _again
+else
+	die "no terminal to ask $INSTALL_USER's new password on: set INSTALL_PASSWORD_FILE=<file>"
+fi
+_why="$(check_install_password "${INSTALL_PASSWORD:-}" 2>&1)" ||
+	die "refusing this password for the installed system: $_why"
 
 log "Creating $BOOT_TYPE partition layout on $BLOCK"
 boot_release "$BLOCK"
@@ -82,6 +111,13 @@ unset _mp
 # (scripts/rootfs-setup.sh) generates the host keys there.
 : >"$MNT/etc/machine-id"
 rm -f "$MNT"/etc/ssh/ssh_host_*
+
+# Passwordless sudo is the live image's policy only: drop it from the copy and
+# give the user the password asked above, so sudo on the installed system asks.
+drop_live_sudoers "$MNT"
+printf '%s:%s\n' "$INSTALL_USER" "$INSTALL_PASSWORD" | chroot "$MNT" chpasswd ||
+	die "could not set $INSTALL_USER's password on $MNT"
+unset INSTALL_PASSWORD
 
 # A rootfs that cannot be entered must never reach the kernel partition, or the
 # next reboot dies without a console to say why.

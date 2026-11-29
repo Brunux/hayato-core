@@ -162,8 +162,17 @@ if ! id "$USERNAME" >/dev/null 2>&1; then
 	echo "$USERNAME:$USERPASS" | chpasswd
 fi
 chmod 0700 "/home/$USERNAME" 2>/dev/null || true
-echo "%sudo ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/99-$USERNAME
-chmod 440 /etc/sudoers.d/99-$USERNAME
+# Passwordless sudo is a LIVE-IMAGE-ONLY policy (core/AGENTS.md "Sudo and
+# default-password policy"): it lives in this one named drop-in so every
+# installer can remove it (drop_live_sudoers in lib.sh, `hayato installer`) and
+# leave Debian's password-requiring `%sudo ALL=(ALL:ALL) ALL` in effect.
+rm -f "/etc/sudoers.d/99-$USERNAME"
+cat >/etc/sudoers.d/90-hayato-live <<'EOF'
+# Hayato live image only: removed by the installer. An installed system asks
+# for the user's password. See core/AGENTS.md "Sudo and default-password policy".
+%sudo ALL=(ALL) NOPASSWD:ALL
+EOF
+chmod 0440 /etc/sudoers.d/90-hayato-live
 
 log "System tuning for this device (see docs/optimization.md)"
 # zram: swap in compressed RAM. systemd-zram-generator reads this file, and the
