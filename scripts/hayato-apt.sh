@@ -6,8 +6,12 @@
 #   hayato-apt status
 #   hayato-apt enable [--repo OWNER/REPO] [--url URI] [--suite SUITE] [--no-update] [--no-fetch-key]
 #   hayato-apt disable
-#   hayato-apt build-repo <DIR>
+#   hayato-apt build-repo [--require-signature] <DIR>
 #   hayato-apt upgrade-from-github [--repo OWNER/REPO] [--tag TAG] [--dir DIR] [--dry-run]
+#
+# upgrade-from-github fails closed: InRelease must carry a valid signature from
+# the shipped keyring, Packages must match the signed Release hash, and every
+# .deb must match its signed Packages SHA256 before anything is installed.
 set -euo pipefail
 
 SOURCES_FILE="${HAYATO_APT_SOURCES_FILE:-/etc/apt/sources.list.d/hayato.sources}"
@@ -35,7 +39,69 @@ need_root_reexec() {
 }
 
 usage() {
-	sed -n '2,10p' "$0" | cut -c3-
+	sed -n '2,14p' "$0" | cut -c3-
+}
+
+# Paths removed on exit. A global (not a function local) because the EXIT trap
+# runs after the function that created them has returned, under `set -u`.
+CLEANUP_PATHS=()
+cleanup() {
+	local p
+	for p in "${CLEANUP_PATHS[@]+"${CLEANUP_PATHS[@]}"}"; do
+		[ -n "$p" ] && rm -rf "$p"
+	done
+}
+trap cleanup EXIT
+
+# verify_clearsigned <signed-file> <keyring> <out-file>
+# Succeeds only when <signed-file> carries a valid signature from a key in
+# <keyring>, and writes the signed content (what the signature covers, never the
+# text around it) to <out-file>. gpgv is the tool apt itself uses; gpg is the
+# fallback on hosts without it, and then a VALIDSIG status line is required.
+verify_clearsigned() {
+	local signed="$1" keyring="$2" out="$3"
+	[ -s "$keyring" ] || return 1
+	keyring="$(readlink -f "$keyring")"
+	rm -f "$out"
+	if command -v gpgv >/dev/null 2>&1; then
+		gpgv --keyring "$keyring" --output "$out" "$signed" >/dev/null 2>&1 || return 1
+	elif command -v gpg >/dev/null 2>&1; then
+		local home status
+		home="$(mktemp -d "${TMPDIR:-/tmp}/hayato-apt-verify.XXXXXX")"
+		chmod 700 "$home"
+		status="$(GNUPGHOME="$home" gpg --batch --yes --no-default-keyring \
+			--keyring "$keyring" --trust-model always --status-fd 1 \
+			--output "$out" --decrypt "$signed" 2>/dev/null)" || {
+			GNUPGHOME="$home" gpgconf --kill all >/dev/null 2>&1 || true
+			rm -rf "$home"
+			return 1
+		}
+		GNUPGHOME="$home" gpgconf --kill all >/dev/null 2>&1 || true
+		rm -rf "$home"
+		printf '%s\n' "$status" | grep -q '^\[GNUPG:\] VALIDSIG ' || return 1
+	else
+		die "neither gpgv nor gpg is installed: cannot authenticate the release"
+	fi
+	[ -s "$out" ]
+}
+
+# release_sha256 <Release> <name>: the SHA256 the Release file records for <name>.
+release_sha256() {
+	awk -v f="$2" '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 } s && $3 == f { print $1; exit }' "$1"
+}
+
+# packages_sha256 <Packages> <deb-basename>: the SHA256 of the stanza whose
+# Filename has that basename.
+packages_sha256() {
+	awk -v want="$2" 'BEGIN { RS = ""; FS = "\n" }
+	{
+		fn = ""; sha = ""
+		for (i = 1; i <= NF; i++) {
+			if ($i ~ /^Filename:/) { fn = $i; sub(/^Filename:[ \t]*/, "", fn); n = split(fn, a, "/"); fn = a[n] }
+			else if ($i ~ /^SHA256:/) { sha = $i; sub(/^SHA256:[ \t]*/, "", sha) }
+		}
+		if (fn == want && sha != "") { print sha; exit }
+	}' "$1"
 }
 
 cmd_status() {
@@ -130,8 +196,17 @@ cmd_disable() {
 }
 
 cmd_build_repo() {
-	local dir="${1:-}"
-	[ -n "$dir" ] && [ -d "$dir" ] || die "usage: hayato-apt build-repo <DIR>"
+	local dir=""
+	local require_sig="${HAYATO_APT_REQUIRE_SIGNATURE:-no}"
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--require-signature) require_sig="yes"; shift ;;
+			-*) die "unknown option for build-repo: $1" ;;
+			*) dir="$1"; shift ;;
+		esac
+	done
+	[ "$require_sig" = "1" ] && require_sig="yes"
+	[ -n "$dir" ] && [ -d "$dir" ] || die "usage: hayato-apt build-repo [--require-signature] <DIR>"
 	local _here
 	_here="$(cd "$(dirname "$0")" && pwd)"
 	local _core_dir
@@ -206,8 +281,11 @@ EOF
 			chmod 700 "$sign_homedir"
 			cleanup_gpg="yes"
 			trap '[ "$cleanup_gpg" = "yes" ] && rm -rf "$sign_homedir"' EXIT
+			# stderr stays visible: a bad or passphrase-protected key must say so
+			# instead of silently producing an unsigned repository (A-013).
 			printf '%s\n' "$HAYATO_APT_GPG_PRIVATE_KEY" |
-				GNUPGHOME="$sign_homedir" gpg --batch --yes --import >/dev/null 2>&1
+				GNUPGHOME="$sign_homedir" gpg --batch --yes --import >/dev/null ||
+				die "could not import HAYATO_APT_GPG_PRIVATE_KEY"
 		elif [ -n "${GNUPGHOME:-}" ] && gpg --batch --list-secret-keys >/dev/null 2>&1; then
 			sign_homedir="$GNUPGHOME"
 		fi
@@ -218,7 +296,30 @@ EOF
 			GNUPGHOME="$sign_homedir" gpg --batch --yes -abs -o Release.gpg Release
 			log "Signed APT metadata (InRelease, Release.gpg)"
 		fi
-		[ "$cleanup_gpg" = "yes" ] && rm -rf "$sign_homedir" || true
+		if [ "$cleanup_gpg" = "yes" ]; then
+			GNUPGHOME="$sign_homedir" gpgconf --kill all >/dev/null 2>&1 || true
+			rm -rf "$sign_homedir"
+		fi
+
+		if [ ! -s InRelease ]; then
+			[ "$require_sig" = "yes" ] &&
+				die "no InRelease was produced: a published release must carry signed APT metadata (set HAYATO_APT_GPG_PRIVATE_KEY)"
+			warn "APT metadata is UNSIGNED: hayato-apt upgrade-from-github and apt will refuse this repository"
+		elif [ "$require_sig" = "yes" ]; then
+			# Clients verify against the keyring the release ships; a release
+			# signed by any other key is as unusable as an unsigned one.
+			local _ring="$dir/hayato-archive-keyring.gpg"
+			[ -s "$_ring" ] || _ring="$KEYRING_FILE"
+			local _check
+			_check="$(mktemp "${TMPDIR:-/tmp}/hayato-apt-release.XXXXXX")"
+			if ! verify_clearsigned InRelease "$_ring" "$_check"; then
+				rm -f "$_check"
+				die "InRelease does not verify against $_ring: the signing key is not the shipped archive key"
+			fi
+			cmp -s "$_check" Release || { rm -f "$_check"; die "InRelease does not carry this Release file"; }
+			rm -f "$_check"
+			log "Verified InRelease against $_ring"
+		fi
 	)
 	log "Built APT repository index in $dir"
 }
@@ -268,7 +369,7 @@ cmd_upgrade_from_github() {
 	local tmp_dir=""
 	if [ -z "$dir" ]; then
 		tmp_dir="$(mktemp -d /var/tmp/hayato-gh-upgrade.XXXXXX)"
-		trap 'rm -rf "$tmp_dir"' EXIT
+		CLEANUP_PATHS+=("$tmp_dir")
 		dir="$tmp_dir"
 		log "Fetching release assets from GitHub ($repo, tag=$tag) for device $dev"
 		if command -v gh >/dev/null 2>&1; then
@@ -276,21 +377,38 @@ cmd_upgrade_from_github() {
 			[ "$tag" != "latest" ] && gh_tag=("$tag")
 			gh release download "${gh_tag[@]}" --repo "$repo" --dir "$dir" \
 				--pattern "SHA256SUMS" --pattern "InRelease" --pattern "Release*" \
-				--pattern "*.deb"
+				--pattern "Packages" --pattern "*.deb"
 		else
 			die "gh CLI is required to download release assets (or pass --dir <LOCAL_DIR>)"
 		fi
 	fi
 
 	[ -d "$dir" ] || die "directory not found: $dir"
-	if [ -f "$dir/InRelease" ] && [ -f "$KEYRING_FILE" ] && command -v gpgv >/dev/null 2>&1; then
-		gpgv --keyring "$KEYRING_FILE" "$dir/InRelease" >/dev/null 2>&1 ||
-			die "GPG signature verification failed on $dir/InRelease"
-	fi
+
+	# Authenticity chain (A-012), failing closed at every link:
+	#   shipped keyring --gpgv--> InRelease --SHA256--> Packages --SHA256--> .deb
+	# SHA256SUMS is downloaded with the packages and is unsigned, so it only
+	# detects corruption and never stands in for the signature.
+	[ -s "$KEYRING_FILE" ] || die "archive keyring not found: $KEYRING_FILE (cannot authenticate the release)"
+	[ -f "$dir/InRelease" ] || die "no InRelease in $dir: refusing unsigned release packages"
+	[ -f "$dir/Packages" ] || die "no Packages index in $dir: refusing packages without signed hashes"
+	local verify_dir
+	verify_dir="$(mktemp -d "${TMPDIR:-/tmp}/hayato-apt-chain.XXXXXX")"
+	CLEANUP_PATHS+=("$verify_dir")
+	local release="$verify_dir/Release"
+	verify_clearsigned "$dir/InRelease" "$KEYRING_FILE" "$release" ||
+		die "GPG signature verification failed on $dir/InRelease (keyring $KEYRING_FILE)"
+	local want got
+	want="$(release_sha256 "$release" Packages)"
+	[ -n "$want" ] || die "signed Release has no SHA256 for Packages"
+	got="$(sha256sum "$dir/Packages" | awk '{print $1}')"
+	[ "$want" = "$got" ] || die "Packages does not match the signed Release (expected $want, got $got)"
+	log "Verified InRelease signature and Packages index"
+
 	if [ -f "$dir/SHA256SUMS" ]; then
 		(
 			cd "$dir"
-			sha256sum -c --ignore-missing SHA256SUMS
+			sha256sum -c --ignore-missing --quiet SHA256SUMS
 		) || die "SHA256SUMS verification failed in $dir"
 	fi
 
@@ -317,6 +435,14 @@ cmd_upgrade_from_github() {
 	done
 
 	[ "${#debs[@]}" -gt 0 ] || die "no matching .deb packages found in $dir"
+	local d
+	for d in "${debs[@]}"; do
+		want="$(packages_sha256 "$dir/Packages" "$(basename "$d")")"
+		[ -n "$want" ] || die "$(basename "$d") is not listed in the signed Packages index"
+		got="$(sha256sum "$d" | awk '{print $1}')"
+		[ "$want" = "$got" ] || die "$(basename "$d") does not match the signed Packages index (expected $want, got $got)"
+	done
+	log "Verified ${#debs[@]} package(s) against the signed Packages index"
 	log "Matched ${#debs[@]} package(s) for $dev (kernel=$kfam):"
 	printf '  %s\n' "${debs[@]}"
 

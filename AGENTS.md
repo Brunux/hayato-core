@@ -36,6 +36,16 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   `/etc/apt/sources.list.d/hayato.sources` (Cloudsmith APT repository + GitHub Releases
   `hayato-apt upgrade-from-github` fallback). `make-release.sh` stages all target `.deb` packages
   alongside `<device>.img.xz` into `$OUTDIR` and records them in `SHA256SUMS`.
+- `hayato-core` declares `Depends` for the tools its scripts need (each one must also be in
+  `packages/base.list`, because the image build installs it with `dpkg -i`), `Recommends` the
+  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl, resume, depthcharge-tools,
+  `hayato.sources`) in `DEBIAN/conffiles`; the `zz-hayato-boot` hooks are not conffiles.
+- Signed upgrade chain: `hayato-apt upgrade-from-github` fails closed. It installs nothing unless
+  `InRelease` verifies (`gpgv`, `gpg` fallback with `VALIDSIG`) against the shipped archive keyring,
+  `Packages` matches the signed `Release` SHA256, and every `.deb` matches its signed `Packages`
+  SHA256. `SHA256SUMS` is unsigned and only detects corruption. Release CI runs
+  `hayato-apt build-repo --require-signature`, which dies unless `InRelease` exists and verifies
+  against `apt/hayato-archive-keyring.gpg`: a published release always carries `InRelease`.
 
 ## Pluggable Boot Backend Contract (`boot/<type>.sh`)
 Selected via `deviceinfo_boot_type` (`depthcharge` default, `uefi`, or `extlinux`):
@@ -111,6 +121,14 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 - The agent's configuration is product, not state: keep `/home/*/.config/opencode/opencode.json` and
   `AGENTS.md`, and strip only `service.json`/`auth.json`. Excluding the whole directory shipped an
   image whose OpenCode never started `hayato mcp`.
+- Every path `DIST_EXCLUDES`/`dist_sanitize` strips is also asserted by `dist_assert_clean` (file or
+  non-empty directory fails), with a `tests/test-dist.sh` rejection case. That covers agent
+  credentials, shell histories, Connect identity/trust (`~/.local/share/hayato/connect`,
+  `~/.config/hayato/connect`), Cassette's `spotify.json`, keyrings, `/root/.cache`/`.local` and journal
+  files. Chromium is kept only as the shipped seed (`First Run`, `Local State`,
+  `Default/Preferences`, via `+ ` rules). Home entries outside `DIST_HOME_ALLOW` are named as a warning.
+- `make-release.sh` clears its own outputs (`*.deb`, `SHA256SUMS`, `<device>.img.xz`) in `$OUTDIR`
+  before staging, so a reused directory never publishes a stale package.
 - The build states `umask 022` (`build.sh`, `build-rootfs.sh`): a desktop user's `0002` reaches
   debootstrap and makes `/`, `/etc` and `/usr` `0775`, which `systemd-tmpfiles-setup` refuses to
   accept as the FHS layout.
@@ -118,7 +136,8 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
 ## Tests (`tests/`)
 - `bash tests/run.sh` runs the dependency-free shell suites for `lib.sh` (device discovery, kernel
   metadata, boot cmdline), `lib-dist.sh` (sanitization and leak checks), `lib-cgpt.sh` (GPT geometry,
-  partition resolution, fstab) and `wifi.sh` (profile import/export). Block devices, `cgpt`/`parted`,
+  partition resolution, fstab), `wifi.sh` (profile import/export) and `hayato-apt.sh` (a throwaway
+  GPG key signs a repository; tampered `.deb`/`Packages`/`InRelease` and wrong-key cases must fail). Block devices, `cgpt`/`parted`,
   `install -o root` and `need_root` are shimmed, so the suite runs unprivileged.
 - `tests/test-boot.sh` is the boot witness: the backend contract, `boot_newest_kernel`, a repeated
   uefi sync keeping the previous kernel, the `zz-hayato-boot` hook (`-k all` ordering, stamp,

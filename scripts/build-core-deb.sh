@@ -122,12 +122,25 @@ Maintainer: Hayato <maintainers@hayato.org>
 Installed-Size: $INSTALLED_SIZE
 Section: admin
 Priority: required
+Depends: rsync, e2fsprogs, dosfstools, parted, kmod, initramfs-tools, gpgv
+Recommends: cgpt, vboot-kernel-utils, depthcharge-tools
 Homepage: https://github.com/Brunux/Hayato
 Description: Hayato core runtime helpers, boot backends, system tuning, and APT configuration
  Pluggable boot backends (depthcharge, uefi, extlinux), live kernel/kpart upgrade
  hooks, backup/restore utilities, zram/MGLRU/kyber tuning, modular health checks,
  and the Hayato APT repository keyring.
 EOF
+
+# User-tunable files: apt keeps a local edit instead of overwriting it. The
+# zz-hayato-boot hooks are deliberately not conffiles (they must track the
+# package). Every Depends above is in packages/base.list, so dpkg -i at image
+# build time never meets an unmet dependency.
+: >"$PKG/DEBIAN/conffiles"
+for _cf in /etc/systemd/zram-generator.conf /etc/sysctl.d/90-zram-emmc.conf \
+	/etc/initramfs-tools/conf.d/resume /etc/depthcharge-tools/config \
+	/etc/apt/sources.list.d/hayato.sources; do
+	[ -f "$PKG$_cf" ] && printf '%s\n' "$_cf" >>"$PKG/DEBIAN/conffiles"
+done
 
 cat >"$PKG/DEBIAN/postinst" <<EOF
 #!/bin/sh
