@@ -32,7 +32,7 @@ if command -v apk >/dev/null 2>&1; then
 	apk add --no-cache \
 		bash bc bison flex \
 		clang clang-libclang lld llvm \
-		rust rust-bindgen rust-src rustfmt \
+		rust rust-bindgen rust-src rustfmt shellcheck \
 		openssl openssl-dev elfutils-dev pahole \
 		perl python3 \
 		findutils rsync cpio patch \
@@ -75,7 +75,7 @@ elif command -v apt-get >/dev/null 2>&1; then
 	apt-get install -y \
 		bash bc bison flex \
 		build-essential clang lld llvm libclang-dev \
-		rustc rust-src cargo bindgen rustfmt rust-clippy \
+		rustc rust-src cargo bindgen rustfmt rust-clippy shellcheck \
 		libssl-dev libelf-dev dwarves \
 		perl python3 \
 		findutils rsync cpio patch \
