@@ -28,10 +28,14 @@ require_compositor "$ROOTFS"
 # Safety: never touch the fixed internal storage or the running root device.
 ROOT_SRC="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
 if [ -n "${deviceinfo_install_target:-}" ]; then
-	case "$BLOCK" in
-		"$deviceinfo_install_target"|"$deviceinfo_install_target"p*|"$deviceinfo_install_target"[0-9]*)
-			die "refusing to write to internal install target: $BLOCK" ;;
-	esac
+	# Compared as kernel disk names (the block device or its parent disk), not
+	# as a name prefix: mmcblk1 is a prefix of mmcblk10.
+	_blk="$(basename "$(readlink -f "$BLOCK")")"
+	_blk_parent="$(lsblk -ndo PKNAME "$BLOCK" 2>/dev/null || true)"
+	_tgt="$(basename "$(readlink -f "$deviceinfo_install_target")")"
+	if [ "$_blk" = "$_tgt" ] || [ "${_blk_parent:-}" = "$_tgt" ]; then
+		die "refusing to write to internal install target: $BLOCK"
+	fi
 fi
 case "$BLOCK" in
 	*/mmcblk0|*/mmcblk0p*)
@@ -41,9 +45,11 @@ case "$BLOCK" in
 		fi
 		;;
 esac
-case "$ROOT_SRC" in
-	"$BLOCK"|"$BLOCK"p*|"$BLOCK"[0-9]*) die "refusing to write to the running root device: $BLOCK" ;;
-esac
+# Through the block layer (disk_holds_root, lib-disk.sh): a root reported as
+# /dev/root, /dev/mapper/* or a by-uuid link carries no "<disk>pN" name.
+if disk_holds_root "$BLOCK" /; then
+	die "refusing to write to the running root device: $BLOCK ($ROOT_SRC)"
+fi
 
 log "Device: $DEVICE -> $BLOCK ($(blockdev --getsize64 "$BLOCK") bytes)"
 boot_release "$BLOCK"
@@ -52,6 +58,9 @@ log "Creating $BOOT_TYPE partition layout on $BLOCK"
 boot_layout_create "$BLOCK"
 
 MNT="$WORK_DIR/sd-mnt-$DEVICE"
+# Any failure from here on (rsync ENOSPC, Ctrl-C, boot_install) must not leave
+# the card mounted: the next run would be refused and the card left dirty.
+trap 'boot_layout_umount "$MNT" >/dev/null 2>&1 || true' EXIT
 boot_layout_mount "$BLOCK" "$MNT"
 
 log "Copying root filesystem"
@@ -60,7 +69,8 @@ boot_write_fstab "$MNT"
 
 log "Installing $BOOT_TYPE boot target (root=UUID=$ROOT_UUID)"
 boot_install "$MNT" "$BLOCK" "root=UUID=$ROOT_UUID rootwait rw"
-boot_layout_umount "$MNT"
+boot_layout_umount "$MNT" || die "could not unmount $MNT; do not remove $BLOCK yet"
+trap - EXIT
 
 log "Done. Remove $BLOCK and boot the target system ($BOOT_TYPE)."
 if [ "$BOOT_TYPE" = "depthcharge" ]; then

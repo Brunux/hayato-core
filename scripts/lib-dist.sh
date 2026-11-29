@@ -93,6 +93,9 @@ dist_write_excludes() {
 # design: it runs on a copy, never on $ROOTFS.
 dist_sanitize() {
 	_d="${1%/}"
+	# "" or "/" makes "$_d/etc" the host's /etc: refuse before the first rm.
+	[ -n "$_d" ] && [ "$(readlink -f "$_d")" != / ] ||
+		die "dist_sanitize: refusing to sanitize the host root ('${1:-}')"
 	[ -d "$_d/etc" ] || die "dist_sanitize: $_d does not look like a root filesystem"
 
 	log "Sanitizing $_d for publication"

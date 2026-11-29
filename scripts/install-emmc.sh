@@ -32,9 +32,10 @@ export KERNEL_RELEASE
 [ -d "/lib/modules/$KERNEL_RELEASE" ] || die "no modules for the running kernel $KERNEL_RELEASE"
 
 ROOT_SRC="$(findmnt -n -o SOURCE /)"
-case "$ROOT_SRC" in
-	"$BLOCK"|"$BLOCK"p*|"$BLOCK"[0-9]*) die "already running from $BLOCK; boot from microSD first" ;;
-esac
+# Through the block layer (disk_holds_root, lib-disk.sh), not a name prefix.
+if disk_holds_root "$BLOCK" /; then
+	die "already running from $BLOCK ($ROOT_SRC); boot from microSD first"
+fi
 
 log "About to ERASE and install $DEVICE on $BLOCK"
 log "  running root: $ROOT_SRC (kernel $KERNEL_RELEASE)"
@@ -46,6 +47,8 @@ boot_release "$BLOCK"
 boot_layout_create "$BLOCK"
 
 MNT="$WORK_DIR/emmc-mnt-$DEVICE"
+# Any failure from here on must not leave the eMMC mounted under $WORK_DIR.
+trap 'boot_layout_umount "$MNT" >/dev/null 2>&1 || true' EXIT
 boot_layout_mount "$BLOCK" "$MNT"
 
 # Copy the running system. /boot ends up on the separate boot partition because
@@ -94,7 +97,8 @@ boot_write_fstab "$MNT"
 
 log "Installing $BOOT_TYPE boot target for eMMC root (root=UUID=$ROOT_UUID, kernel $KERNEL_RELEASE)"
 boot_install "$MNT" "$BLOCK" "root=UUID=$ROOT_UUID rootwait rw"
-boot_layout_umount "$MNT"
+boot_layout_umount "$MNT" || die "could not unmount $MNT; the eMMC copy may be incomplete"
+trap - EXIT
 
 if [ "$BOOT_TYPE" = "depthcharge" ]; then
 	log "Done. Reboot and boot the internal disk (the eMMC)."
