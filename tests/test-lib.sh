@@ -200,4 +200,34 @@ assert_eq "board" "$(cat "$OVL/out/etc/hayato/shared.conf")" "the board's file w
 assert_false "a no-common path is left out" test -e "$OVL/out/etc/hayato/skipped.conf"
 assert_false "the .keep placeholder is dropped" test -e "$OVL/out/.keep"
 
+
+# --- sudo policy: the live-only drop-in never reaches an installed system ---
+SUDO_ROOT="$TMP/sudo-root"
+mkdir -p "$SUDO_ROOT/etc/sudoers.d"
+printf '# Hayato live image only\n%%sudo ALL=(ALL) NOPASSWD:ALL\n' \
+	>"$SUDO_ROOT/etc/sudoers.d/90-hayato-live"
+printf '%%sudo ALL=(ALL) NOPASSWD:ALL\n' >"$SUDO_ROOT/etc/sudoers.d/99-brunux"
+printf 'alice ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart ssh\n' \
+	>"$SUDO_ROOT/etc/sudoers.d/50-admin"
+printf '#includedir note\n' >"$SUDO_ROOT/etc/sudoers.d/README"
+(
+	export BUILD_ROOT="$TMP/build-sudo"
+	export HAYATO_ALLOW_NO_DEVICE=1
+	unset DEVICE DEVICE_DIR
+	# shellcheck disable=SC1091
+	. "$ROOT/scripts/lib.sh"
+	drop_live_sudoers "$SUDO_ROOT"
+	if check_install_password ""; then echo empty-ok; fi >"$TMP/pw-empty" 2>&1
+	if check_install_password debian; then echo default-ok; fi >"$TMP/pw-default" 2>&1
+	if check_install_password 'a good one'; then echo good-ok; fi >"$TMP/pw-good" 2>&1
+)
+assert_false "the live-only drop-in is removed" test -e "$SUDO_ROOT/etc/sudoers.d/90-hayato-live"
+assert_false "a legacy 99-<user> NOPASSWD:ALL drop-in is removed" \
+	test -e "$SUDO_ROOT/etc/sudoers.d/99-brunux"
+assert_true "an administrator's own rule is kept" test -f "$SUDO_ROOT/etc/sudoers.d/50-admin"
+assert_true "a comment-only file is kept" test -f "$SUDO_ROOT/etc/sudoers.d/README"
+assert_not_contains "$(cat "$TMP/pw-empty")" empty-ok "an empty install password is refused"
+assert_not_contains "$(cat "$TMP/pw-default")" default-ok "the live default password is refused"
+assert_contains "$(cat "$TMP/pw-good")" good-ok "a real password is accepted"
+
 finish

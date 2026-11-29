@@ -161,9 +161,31 @@ if ! id "$USERNAME" >/dev/null 2>&1; then
 	useradd -m -s /bin/bash -G sudo,video,audio,input,render,netdev,plugdev "$USERNAME"
 	echo "$USERNAME:$USERPASS" | chpasswd
 fi
+# Marker contract (core/AGENTS.md "Sudo and default-password policy"): this
+# file means "the account still has the live default password". Settings reads
+# it to warn before enabling SSH, deletes it after a successful password change,
+# and no installer copies it to a target.
+if [ "$USERPASS" = debian ]; then
+	install -d -m 0755 /etc/hayato
+	printf '# %s still has the live default password; removed when it changes.\n' "$USERNAME" \
+		>/etc/hayato/default-password
+	chown root:root /etc/hayato/default-password
+	chmod 0644 /etc/hayato/default-password
+else
+	rm -f /etc/hayato/default-password
+fi
 chmod 0700 "/home/$USERNAME" 2>/dev/null || true
-echo "%sudo ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/99-$USERNAME
-chmod 440 /etc/sudoers.d/99-$USERNAME
+# Passwordless sudo is a LIVE-IMAGE-ONLY policy (core/AGENTS.md "Sudo and
+# default-password policy"): it lives in this one named drop-in so every
+# installer can remove it (drop_live_sudoers in lib.sh, `hayato installer`) and
+# leave Debian's password-requiring `%sudo ALL=(ALL:ALL) ALL` in effect.
+rm -f "/etc/sudoers.d/99-$USERNAME"
+cat >/etc/sudoers.d/90-hayato-live <<'EOF'
+# Hayato live image only: removed by the installer. An installed system asks
+# for the user's password. See core/AGENTS.md "Sudo and default-password policy".
+%sudo ALL=(ALL) NOPASSWD:ALL
+EOF
+chmod 0440 /etc/sudoers.d/90-hayato-live
 
 log "System tuning for this device (see docs/optimization.md)"
 # zram: swap in compressed RAM. systemd-zram-generator reads this file, and the
@@ -302,6 +324,9 @@ systemctl disable ssh 2>/dev/null || true
 # generator, and dev-zram0.swap exists from the moment the unit files are
 # generated at boot. zramswap is zram-tools' unit and is gone with the package.
 systemctl enable systemd-oomd 2>/dev/null || true
+# openvpn.service only starts openvpn@<name> for /etc/openvpn/*.conf, of which
+# the image has none; NetworkManager's plugin runs openvpn itself. Not at boot.
+systemctl disable openvpn.service 2>/dev/null || true
 systemctl set-default graphical.target 2>/dev/null || true
 
 log "Generating ssh host keys whenever they are missing"
@@ -325,12 +350,37 @@ EOF
 # and do not block greetd/systemd-user-sessions.service on NetworkManager (~0.4s)
 # so the login greeter appears immediately while Wi-Fi and SSH start in parallel.
 systemctl mask systemd-binfmt.service 2>/dev/null || ln -sfn /dev/null /etc/systemd/system/systemd-binfmt.service
-install -d /etc/systemd/system/systemd-user-sessions.service.d
-cat >/etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf <<'EOF'
+# A drop-in cannot do this: "Dependencies (After=, etc.) cannot be reset to an
+# empty list" (systemd.unit(5)), so the old 90-no-network-wait.conf left
+# network.target in place. The unit is overridden whole: systemd's own, minus
+# network.target. check-core.sh asserts the resulting After= list.
+rm -f /etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf
+rmdir /etc/systemd/system/systemd-user-sessions.service.d 2>/dev/null || true
+cat >/etc/systemd/system/systemd-user-sessions.service <<'EOF'
+# Hayato: systemd's unit without After=network.target, so greetd does not wait
+# for NetworkManager (core/AGENTS.md "Boot-speed defaults").
 [Unit]
-After=
-After=remote-fs.target nss-user-lookup.target
+Description=Permit User Sessions
+Documentation=man:systemd-user-sessions.service(8)
+After=remote-fs.target nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop
 EOF
+
+# Debian's libpam reads /etc/pam.d only and logs "/usr/lib/pam.d is not
+# supported" for a service found in the vendor directory alone (systemd-user,
+# polkit-1), which then runs with /etc/pam.d/other: the user manager loses
+# pam_limits (PipeWire's rtprio/memlock) and pam_keyinit. Copy what is missing;
+# an existing /etc file is the administrator's and is kept.
+for _v in /usr/lib/pam.d/*; do
+	[ -f "$_v" ] || continue
+	[ -e "/etc/pam.d/${_v##*/}" ] || install -m 0644 "$_v" "/etc/pam.d/${_v##*/}"
+done
+unset _v
 
 if [ -f "$PKGDIR/$UI.list" ] && [ "$UI" = "sway" ]; then
 	log "Configuring greetd"

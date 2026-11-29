@@ -29,7 +29,6 @@ install -d -m 0755 \
 	"$PKG/etc/kernel/postinst.d" \
 	"$PKG/etc/initramfs/post-update.d" \
 	"$PKG/etc/systemd/system/sshd-keygen.service.d" \
-	"$PKG/etc/systemd/system/systemd-user-sessions.service.d" \
 	"$PKG/etc/sysctl.d" \
 	"$PKG/etc/tmpfiles.d" \
 	"$PKG/etc/udev/rules.d"
@@ -39,7 +38,7 @@ for _b in "$CORE_DIR"/boot/*.sh; do
 	[ -f "$_b" ] || continue
 	install -m 0755 "$_b" "$PKG/usr/libexec/hayato/boot/$(basename "$_b")"
 done
-for _rt in lib.sh lib-disk.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
+for _rt in lib.sh lib-disk.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh migrate-live-sudoers.sh \
 	make-kpart.sh backup-system.sh restore-system.sh wifi.sh check-system.sh check-core.sh hayato-apt.sh; do
 	[ -f "$CORE_DIR/scripts/$_rt" ] && install -m 0755 "$CORE_DIR/scripts/$_rt" "$PKG/usr/libexec/hayato/$_rt"
 done
@@ -99,10 +98,21 @@ ConditionFirstBoot=
 ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
 EOF
 
-cat >"$PKG/etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf" <<'EOF'
+# A drop-in cannot reset After= (systemd.unit(5)), so the unit is overridden
+# whole: systemd's own without network.target (same text as rootfs-setup.sh).
+cat >"$PKG/etc/systemd/system/systemd-user-sessions.service" <<'EOF'
+# Hayato: systemd's unit without After=network.target, so greetd does not wait
+# for NetworkManager (core/AGENTS.md "Boot-speed defaults").
 [Unit]
-After=
-After=remote-fs.target nss-user-lookup.target
+Description=Permit User Sessions
+Documentation=man:systemd-user-sessions.service(8)
+After=remote-fs.target nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop
 EOF
 
 ln -sfn /dev/null "$PKG/etc/systemd/system/systemd-binfmt.service"
@@ -162,6 +172,21 @@ cat >/etc/issue <<'ISSUE'
 Hayato $VERSION · light. fast. fun.
 \n · \l
 ISSUE
+
+# Debian's libpam reads /etc/pam.d only: copy a vendor-only service
+# (systemd-user, polkit-1) once; an existing /etc file is kept.
+for _v in /usr/lib/pam.d/*; do
+	[ -f "\$_v" ] || continue
+	[ -e "/etc/pam.d/\${_v##*/}" ] || install -m 0644 "\$_v" "/etc/pam.d/\${_v##*/}"
+done
+# Installed systems lose passwordless sudo on upgrade (owner decision round 2):
+# the old 99-<user> file and any live-rule copy go, unless an account has no
+# usable password (the script keeps it and warns). The live image is untouched.
+/usr/libexec/hayato/migrate-live-sudoers.sh || true
+
+# Superseded by the whole-unit override above (a drop-in cannot reset After=).
+rm -f /etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf
+rmdir /etc/systemd/system/systemd-user-sessions.service.d 2>/dev/null || true
 
 if [ -f /etc/debian-aarch64-revision ]; then
 	sed -i "s|^version .*|version $VERSION|" /etc/debian-aarch64-revision

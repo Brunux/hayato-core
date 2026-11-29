@@ -463,6 +463,36 @@ sync_rootfs_to_mount() {
 	rsync -aHAX --delete --exclude=/efi "$src/boot"/ "$dst/boot"/
 }
 
+# Sudo policy (core/AGENTS.md "Sudo and default-password policy"): passwordless
+# sudo exists only on the live image, as this one drop-in that rootfs-setup.sh
+# writes. An installer removes it from the target and gives the user a password.
+HAYATO_LIVE_SUDOERS="etc/sudoers.d/90-hayato-live"
+HAYATO_LIVE_SUDOERS_RULE="%sudo ALL=(ALL) NOPASSWD:ALL"
+
+# drop_live_sudoers <target_root>: remove the live-only drop-in and any legacy
+# drop-in (99-<user>, written before 0.7.1) whose only rule is the live rule.
+# A drop-in an administrator wrote with any other rule is kept.
+drop_live_sudoers() {
+	local root="${1%/}" f body
+	rm -f "$root/$HAYATO_LIVE_SUDOERS"
+	for f in "$root"/etc/sudoers.d/*; do
+		[ -f "$f" ] || continue
+		body="$(grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null || true)"
+		[ "$body" = "$HAYATO_LIVE_SUDOERS_RULE" ] && rm -f "$f"
+	done
+	return 0
+}
+
+# check_install_password <password>: refuse what an installed system must not
+# keep - an empty password or the live image's default one.
+check_install_password() {
+	case "${1:-}" in
+	"") printf 'the password is empty\n' >&2; return 1 ;;
+	debian) printf 'the password is the live image default (debian)\n' >&2; return 1 ;;
+	esac
+	return 0
+}
+
 export CORE_DIR CORE_SCRIPTS_DIR REPO_DIR DEVICES_REPO DESKTOP_REPO
 export ARCH DEVICE_ARCH BUILD_ROOT WORK_DIR SRC_DIR ROOTFS
 export DEVICE DEVICE_DIR DEVICES_DIR KERNELS_DIR KERNEL_DIR
