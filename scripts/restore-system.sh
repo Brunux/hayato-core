@@ -46,6 +46,19 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib-cgpt.sh"
 
+# One EXIT trap for every error path: the fstab scratch file, and the target's
+# mounts once they exist, so a failed unpack never leaves the eMMC mounted.
+_ftmp=""
+MNT=""
+_restore_cleanup() {
+	[ -z "$_ftmp" ] || rm -f "$_ftmp"
+	if [ -n "$MNT" ]; then
+		umount "$MNT/boot/efi" 2>/dev/null || true
+		disk_layout_umount "$MNT" >/dev/null 2>&1 || true
+	fi
+}
+trap _restore_cleanup EXIT
+
 BACKUP="${1:-}"
 TARGET="${2:-${TARGET:-${deviceinfo_install_target:-/dev/mmcblk0}}}"
 
@@ -111,7 +124,6 @@ if [ -z "$ROOT_UUID" ] || [ -z "$BOOT_UUID" ]; then
 	log "Reading the filesystem UUIDs from the /etc/fstab inside $HOST-rootfs.tar.gz"
 	log "  (that scans the archive up to that file; ROOT_UUID/BOOT_UUID skip this step)"
 	_ftmp="$(mktemp)"
-	trap 'rm -f "$_ftmp"' EXIT
 	tar -xzOf "$ROOTFS_TAR" ./etc/fstab >"$_ftmp" 2>/dev/null ||
 		die "cannot read ./etc/fstab out of $ROOTFS_TAR"
 	[ -n "$ROOT_UUID" ] ||
@@ -137,11 +149,9 @@ esac
 
 # The check that matters: never restore onto the disk we are running from.
 ROOT_SRC="$(findmnt -n -o SOURCE /)"
-case "$ROOT_SRC" in
-	"$TARGET" | "$TARGET"p* | "$TARGET"[0-9]*)
-		die "this system is running from $TARGET ($ROOT_SRC); boot from microSD and run the restore there"
-		;;
-esac
+if disk_holds_root "$TARGET" /; then
+	die "this system is running from $TARGET ($ROOT_SRC); boot from microSD and run the restore there"
+fi
 
 # Nor onto the disk that holds the backup itself.
 BACKUP_SRC="$(findmnt -n -o SOURCE -T "$BACKUP" 2>/dev/null || true)"
@@ -214,8 +224,9 @@ if [ -n "$KPART_IMG" ]; then
 	log "Writing $KPART_IMG to $KPART_PART"
 	kpart_fits "$KPART_IMG" "$KPART_PART"
 	kpart_verify "$KPART_IMG"
-	dd if="$KPART_IMG" of="$KPART_PART" bs=1M conv=fsync 2>/dev/null
-	sync
+	# Proven straight after the write, before the slow root unpack.
+	kpart_write_verified "$KPART_IMG" "$KPART_PART" ||
+		die "the kernel partition read back from $KPART_PART does not match $KPART_IMG"
 
 	# ---------------------------------------------------------------------------
 	# 3. The filesystems, with the UUIDs the restored system expects
@@ -321,7 +332,8 @@ fi
 
 sync
 umount "$MNT/boot/efi" 2>/dev/null || true
-disk_layout_umount "$MNT"
+disk_layout_umount "$MNT" || die "could not unmount $MNT; the restore is written but still mounted"
+MNT=""
 
 log "Restored '$HOST' onto $TARGET"
 if command -v cgpt >/dev/null 2>&1 && [ -n "$KPART_IMG" ]; then

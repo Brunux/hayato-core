@@ -30,42 +30,11 @@
 # pmb/install/partition.py passes. Deviations are called out at the line that
 # makes them; there is no silent one.
 
-# Prepare a disk for repartitioning. Both naming schemes are covered: mmcblk1p1
-# and sda1.
-#
-# mount_disk() in pmb/install/blockdevice.py refuses to touch a disk when any of
-# its partitions is mounted ("is mounted! Will not attempt to format this!") and
-# the same refusal is kept here instead of silently unmounting: a card the
-# desktop auto-mounted has to be unmounted on purpose. Active swap is turned off
-# as well - pmbootstrap does not check for it, but mkfs on a live swap partition
-# fails - and no signature is wiped: parted writes both GPT tables and
-# `mkfs -F` overwrites whatever the partitions carried.
-disk_release() {
-	_disk="$1"
-	for _part in "$_disk" "$_disk"p* "$_disk"[0-9]*; do
-		[ -b "$_part" ] || continue
-		# `mountpoint -q "$_part"` is the obvious test and it is the wrong one:
-		# it asks whether that path *is* a mount point, which a device node never
-		# is, so it answered "no" for a mounted partition and the refusal never
-		# fired. The mount table has to be searched by source instead - the same
-		# mistake the old unmounting code was making, silently.
-		if findmnt -rn -S "$_part" >/dev/null 2>&1 || grep -qs "^$_part " /proc/mounts; then
-			die "$_part is mounted; unmount it first (udisksctl unmount -b $_part) and run again"
-		fi
-		swapoff "$_part" 2>/dev/null || true
-	done
-	# Masking udisks2 does not stop a daemon that is already running, and a
-	# running one auto-mounts the partitions the moment the new table appears:
-	# `parted`/`cgpt` then fail with "unable to inform the kernel of the change,
-	# probably because it/they are in use" *after* the table was replaced, and the
-	# next `partx -a` presents a card whose p2 is already mounted. Refusing here
-	# is the same choice as refusing a mounted partition, one step earlier.
-	if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet udisks2 2>/dev/null; then
-		die "udisks2 is running and auto-mounts a partition as soon as the new table appears,
-leaving the write half done; stop it for the run and start it again afterwards:
-  sudo systemctl stop udisks2"
-	fi
-}
+# disk_release() (mounted/swap/udisks2 refusal), _ensure_part_node() and the
+# label/mount re-checks live in lib-disk.sh, shared with boot/uefi.sh and
+# boot/extlinux.sh so the three backends keep the same safety rails.
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib-disk.sh"
 
 # Create the ChromeOS GPT on <disk> and set the derived geometry in the
 # variables BOOT_START/BOOT_SIZE/ROOT_START/ROOT_SIZE (in 512-byte sectors).
@@ -119,35 +88,6 @@ disk_layout_create() {
 	command -v udevadm >/dev/null && udevadm settle || sleep 2
 }
 
-# Ensure a partition device node exists in /dev even inside a container where
-# udevd does not populate /dev/loop0pN automatically after partx -a.
-_ensure_part_node() {
-	local _disk="$1" _partn="$2" _part="" _sys="" _devnum="" _kname=""
-	_part="$(lsblk -nro PATH,PARTN "$_disk" 2>/dev/null | awk -v n="$_partn" '$2 == n { print $1; exit }')"
-	if [ -n "$_part" ] && [ -b "$_part" ]; then
-		printf '%s\n' "$_part"
-		return 0
-	fi
-	_kname="$(basename "$_disk")"
-	for _sys in "/sys/block/${_kname}/${_kname}p${_partn}" "/sys/block/${_kname}/${_kname}${_partn}"; do
-		if [ -r "$_sys/dev" ]; then
-			_devnum="$(tr -d ' \t\r\n' <"$_sys/dev")"
-			case "$_disk" in
-			*[0-9]) _part="${_disk}p${_partn}" ;;
-			*) _part="${_disk}${_partn}" ;;
-			esac
-			if [ ! -b "$_part" ] && [ -n "${_devnum%:*}" ] && [ -n "${_devnum#*:}" ]; then
-				mknod -m 0660 "$_part" b "${_devnum%:*}" "${_devnum#*:}" 2>/dev/null || true
-			fi
-			if [ -b "$_part" ]; then
-				printf '%s\n' "$_part"
-				return 0
-			fi
-		fi
-	done
-	printf '%s\n' "$_part"
-}
-
 # Resolve the partition devices into KPART_PART/BOOT_PART/ROOT_PART.
 #
 # By partition *number*, never by position. `lsblk` lists a disk's partitions in
@@ -173,36 +113,18 @@ disk_layout_parts() {
 		[ "$_p" != "$_disk" ] ||
 			die "refusing to operate on the whole disk; partition resolution failed for $_disk"
 	done
-	local _l1 _l2 _l3
-	_l1="$(lsblk -nro PARTLABEL "$KPART_PART" 2>/dev/null | head -n1)"
-	[ -n "$_l1" ] || _l1="$(blkid -s PARTLABEL -o value "$KPART_PART" 2>/dev/null || true)"
-	_l2="$(lsblk -nro PARTLABEL "$BOOT_PART" 2>/dev/null | head -n1)"
-	[ -n "$_l2" ] || _l2="$(blkid -s PARTLABEL -o value "$BOOT_PART" 2>/dev/null || true)"
-	_l3="$(lsblk -nro PARTLABEL "$ROOT_PART" 2>/dev/null | head -n1)"
-	[ -n "$_l3" ] || _l3="$(blkid -s PARTLABEL -o value "$ROOT_PART" 2>/dev/null || true)"
-	[ "$_l1" = "pmOS_kernel" ] ||
-		die "$KPART_PART is not the pmOS_kernel partition: partition resolution is wrong"
-	[ "$_l2" = "pmOS_boot" ] ||
-		die "$BOOT_PART is not the pmOS_boot partition: partition resolution is wrong"
-	[ "$_l3" = "pmOS_root" ] ||
-		die "$ROOT_PART is not the pmOS_root partition: partition resolution is wrong"
+	disk_assert_label "$KPART_PART" pmOS_kernel
+	disk_assert_label "$BOOT_PART" pmOS_boot
+	disk_assert_label "$ROOT_PART" pmOS_root
 }
 
 # Format and mount the boot and root partitions into <mountpoint>.
 # Sets BOOT_UUID and ROOT_UUID. Unmount with disk_layout_umount.
 disk_layout_mount() {
 	_disk="$1" _mnt="$2"
-	# disk_release() refuses a target with a mounted partition, but it runs
-	# before the new table exists. On a desktop session, udisks2 auto-mounts the
-	# partitions this script has just created within a second of `partx -a`, and
-	# mkfs then answers "/dev/mmcblk1p3 is mounted; will not make a filesystem
-	# here!" *after* the GPT was rewritten - a half-written card that reads as a
-	# bug in this function. Checked again here, with the culprit named.
-	for _p in "$BOOT_PART" "$ROOT_PART"; do
-		findmnt -rn -S "$_p" >/dev/null 2>&1 &&
-			die "$_p was mounted (udisks2 auto-mounts a new partition); unmount it and run again:
-  udisksctl unmount -b $_p    (and stop udisks2 for the run: sudo systemctl stop udisks2)"
-	done
+	# disk_release() ran before the new table existed; udisks2 may have
+	# mounted a fresh partition since (see disk_assert_unmounted).
+	disk_assert_unmounted "$BOOT_PART" "$ROOT_PART"
 	# The mkfs command lines are the ones format_partition_with_filesystem() in
 	# pmb/install/format.py builds for these two filesystems: mkfs.ext2 for the
 	# boot partition (the schema default), mkfs.ext4 for the root, both with -F
@@ -226,10 +148,15 @@ disk_layout_mount() {
 	mount "$BOOT_PART" "$_mnt/boot"
 }
 
+# Returns umount's status: a filesystem that stays mounted (EBUSY) must stop
+# the caller before it publishes or reports success. EXIT traps call it with
+# `|| true` themselves.
 disk_layout_umount() {
 	_mnt="$1"
-	mountpoint -q "$_mnt/boot" && umount "$_mnt/boot" || true
-	mountpoint -q "$_mnt" && umount "$_mnt" || true
+	sync
+	if mountpoint -q "$_mnt/boot"; then umount "$_mnt/boot" || return 1; fi
+	if mountpoint -q "$_mnt"; then umount "$_mnt" || return 1; fi
+	return 0
 }
 
 # /etc/fstab for the layout above (both filesystems, by UUID).
@@ -281,4 +208,39 @@ kpart_verify() {
 			die "futility could not verify the kpart body: $_img"
 			;;
 	esac
+}
+
+# Write <img> to the kernel partition <part> and prove it: read the written
+# bytes back (after dropping the buffer cache) and compare them with the image.
+# Every kpart write goes through here; a mismatch returns 1 so the caller can
+# put the previous partition back before it reports anything.
+kpart_write_verified() {
+	_img="$1" _part="$2"
+	_img_size="$(stat -c %s "$_img")"
+	dd if="$_img" of="$_part" bs=1M conv=fsync,notrunc 2>/dev/null || return 1
+	sync
+	blockdev --flushbufs "$_part" >/dev/null 2>&1 || true
+	if ! cmp -s -n "$_img_size" "$_img" "$_part"; then
+		warn "read-back of $_part does not match $_img ($_img_size bytes)"
+		return 1
+	fi
+	log "kpart written and read back from $_part ($_img_size bytes match)"
+}
+
+# True when <part> already holds <img> byte for byte (nothing to write).
+kpart_matches() {
+	_img="$1" _part="$2"
+	cmp -s -n "$(stat -c %s "$_img")" "$_img" "$_part"
+}
+
+# Keep the newest <keep> (default 2) kpart-backup-*.img in <dir>; each one is a
+# whole 128 MiB partition and a kernel upgrade used to add one per sync.
+kpart_prune_backups() {
+	_dir="$1" _keep="${2:-2}"
+	# Timestamped names sort by age; `ls -t` would follow mtimes a copy resets.
+	# shellcheck disable=SC2012
+	ls -1 "$_dir"/kpart-backup-*.img 2>/dev/null | sort -r | tail -n +"$((_keep + 1))" |
+		while IFS= read -r _old; do
+			rm -f "$_old"
+		done
 }

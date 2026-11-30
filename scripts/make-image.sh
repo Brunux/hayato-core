@@ -79,13 +79,16 @@ if [ "$BOOT_TYPE" = "depthcharge" ]; then
 	kpart_fits "$KPART_IMG" "$KPART_PART"
 	kpart_verify "$KPART_IMG"
 	log "Writing kpart to $KPART_PART"
-	dd if="$KPART_IMG" of="$KPART_PART" bs=1M conv=fsync
-	sync
+	kpart_write_verified "$KPART_IMG" "$KPART_PART" ||
+		die "the kpart read back from $KPART_PART does not match $KPART_IMG"
 else
 	boot_install "$MNT" "$MNT" "$CMDLINE_EXTRA"
 	sync
 fi
-boot_layout_umount "$MNT"
+# A failed umount (EBUSY) must not reach the byte scan or the release: the
+# filesystem would be published dirty (boot_layout_umount returns its status).
+boot_layout_umount "$MNT" || die "could not unmount $MNT; the image is still in use"
+! findmnt -rn "$MNT" >/dev/null 2>&1 || die "$MNT is still mounted"
 losetup -d "$LOOP"
 trap - EXIT
 # The filesystem being clean is not enough: the image is what gets published.

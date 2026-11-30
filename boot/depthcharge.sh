@@ -39,8 +39,8 @@ boot_install() {
 		"${CORE_SCRIPTS_DIR:-$CORE_DIR/scripts}/make-kpart.sh" "$rootfs" "$kpart_tmp" "$cmdline_extra"
 		kpart_fits "$kpart_tmp" "$KPART_PART"
 		log "Writing signed kpart to $KPART_PART"
-		dd if="$kpart_tmp" of="$KPART_PART" bs=1M conv=fsync status=progress
-		sync
+		kpart_write_verified "$kpart_tmp" "$KPART_PART" ||
+			die "the kpart read back from $KPART_PART does not match $kpart_tmp"
 		kpart_verify "$KPART_PART"
 	else
 		"${CORE_SCRIPTS_DIR:-$CORE_DIR/scripts}/make-kpart.sh" "$rootfs" "$out" "$cmdline_extra"

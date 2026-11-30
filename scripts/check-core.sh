@@ -136,6 +136,43 @@ else
 	fail "wrong mode/owner:$_priv_bad (restore setuid/group bits)"
 fi
 
+# Sudo policy (core/AGENTS.md "Sudo and default-password policy"): passwordless
+# sudo is the live image's /etc/sudoers.d/90-hayato-live only, and an installed
+# system (/etc/hayato/installation) asks for the user's password.
+_mig=/usr/libexec/hayato/migrate-live-sudoers.sh
+[ -x "$_mig" ] || _mig="$(dirname "${BASH_SOURCE[0]}")/migrate-live-sudoers.sh"
+if [ -e /etc/hayato/installation ]; then
+	if [ "$(id -u)" -ne 0 ] && ! sudo -k -n true 2>/dev/null; then
+		ok "sudo asks for a password on this installed system"
+	else
+		# Passwordless right now (or root): ask the upgrade's own migration why.
+		_mig_out="$(asroot bash "$_mig" --dry-run 2>&1)"
+		case $? in
+		0) ok "sudo asks for a password on this installed system" ;;
+		2) warn "passwordless sudo kept: an account has no usable password ($(printf '%s' "$_mig_out" | head -1 | sed 's/^hayato-core: WARN: //'))" ;;
+		*) fail "installed system grants passwordless sudo: run $_mig (or reinstall hayato-core)" ;;
+		esac
+	fi
+else
+	info "live image: sudo is passwordless (/etc/sudoers.d/90-hayato-live) until installed"
+fi
+
+# Debian's libpam reads /etc/pam.d only ("/usr/lib/pam.d is not supported"), so
+# a service systemd or polkit ships in the vendor directory alone runs with
+# /etc/pam.d/other: systemd-user then loses pam_limits and pam_keyinit.
+if [ -d /usr/lib/pam.d ]; then
+	_pam_missing=""
+	for _v in /usr/lib/pam.d/*; do
+		[ -f "$_v" ] || continue
+		[ -e "/etc/pam.d/${_v##*/}" ] || _pam_missing="$_pam_missing ${_v##*/}"
+	done
+	if [ -z "$_pam_missing" ]; then
+		ok "every vendor PAM service has its /etc/pam.d copy"
+	else
+		warn "PAM services only in /usr/lib/pam.d (libpam falls back to 'other'):$_pam_missing"
+	fi
+fi
+
 # ---------------------------------------------------------------------------
 section "Firmware"
 # ---------------------------------------------------------------------------
@@ -311,9 +348,15 @@ _profiles="$(nmcli -t -f NAME,TYPE con show 2>/dev/null | grep -c ':802-11-wirel
 	_profiles="$(ls /etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null | wc -l)"
 [ "${_profiles:-0}" -ge 1 ] && ok "$_profiles Wi-Fi profile(s) installed" ||
 	warn "no Wi-Fi profile imported (scripts/wifi.sh import)"
-if grep -rqs '^interface-name=' /etc/NetworkManager/system-connections/ 2>/dev/null; then
+# system-connections is 0700 root: an unprivileged grep reads nothing and would
+# report a clean result it never looked at.
+if [ "${_profiles:-0}" -lt 1 ]; then
+	:
+elif [ "$PRIV" != yes ]; then
+	skip "Wi-Fi profiles are root-only and sudo -n does not work: interface-name pins are not read"
+elif asroot grep -rqs '^interface-name=' /etc/NetworkManager/system-connections/ 2>/dev/null; then
 	warn "a Wi-Fi profile still pins interface-name= (scripts/wifi.sh import strips it)"
-elif [ "${_profiles:-0}" -ge 1 ]; then
+else
 	ok "no Wi-Fi profile pins an interface name"
 fi
 have nmtui && ok "nmtui present" || warn "nmtui missing (package network-manager-tui)"
@@ -441,6 +484,21 @@ if [ -r /sys/block/zram0/disksize ]; then
 fi
 
 check_svc systemd-oomd "systemd-oomd is active (kills a hog on memory pressure)"
+
+# greetd must not wait for NetworkManager. A drop-in cannot reset After= (see
+# systemd.unit(5)), so systemd-user-sessions.service is overridden as a whole.
+if have systemctl; then
+	_usa="$(systemctl show systemd-user-sessions.service -p After --value 2>/dev/null || true)"
+	case " $_usa " in
+	"  ") skip "systemd-user-sessions.service ordering not readable" ;;
+	*" network.target "*) warn "systemd-user-sessions.service is ordered after network.target: greetd waits for NetworkManager" ;;
+	*) ok "systemd-user-sessions.service (and greetd) does not wait for network.target" ;;
+	esac
+	if systemctl is-enabled --quiet openvpn.service 2>/dev/null &&
+		! ls /etc/openvpn/*.conf /etc/openvpn/client/*.conf /etc/openvpn/server/*.conf >/dev/null 2>&1; then
+		warn "openvpn.service is enabled with no configuration (NetworkManager starts openvpn itself)"
+	fi
+fi
 
 [ "$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 0)" -ge 100 ] &&
 	ok "vm.swappiness=$(cat /proc/sys/vm/swappiness)" ||

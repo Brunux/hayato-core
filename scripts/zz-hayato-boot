@@ -1,0 +1,106 @@
+#!/bin/sh
+# Sync packaged DTBs and refresh the active boot partition / entry (depthcharge,
+# uefi, extlinux) after a kernel or initramfs change.
+#
+# Installed as /etc/kernel/postinst.d/zz-hayato-boot and
+# /etc/initramfs/post-update.d/zz-hayato-boot (build-core-deb.sh, rootfs-setup.sh);
+# both hook directories pass the kernel version as $1.
+#
+# Two rules (core/AGENTS.md, Pluggable Boot Backend Contract):
+#  * Only the newest complete kernel is synced. `update-initramfs -u -k all`
+#    runs this once per kernel, newest first, so acting on every version would
+#    end with the *oldest* kernel in the kpart and its DTBs in /boot/dtbs.
+#  * A boot hook never fails the package transaction. The kernel files are
+#    installed by then; a failed sync leaves the old boot target in place, so
+#    this warns loudly and exits 0 instead of leaving linux-image-* half
+#    configured and blocking every later apt run.
+set -u
+
+# Paths (rewritten by tests/test-boot.sh to run against a temporary tree).
+BOOT_DIR=/boot
+MODULES_DIR=/lib/modules
+PKG_DTB_PREFIX=/usr/lib/linux-image-
+RUN_DIR=/run
+INSTALL_BOOT=/usr/libexec/hayato/install-boot.sh
+
+warn_sync() {
+	printf 'zz-hayato-boot: WARNING: %s\n' "$*" >&2
+	printf 'zz-hayato-boot: WARNING: the previous boot target is unchanged; once fixed run:\n' >&2
+	printf 'zz-hayato-boot: WARNING:   sudo CONFIRM=yes %s\n' "$INSTALL_BOOT" >&2
+}
+
+ver="${1:-}"
+case "$ver" in
+	*/* | *..*)
+		warn_sync "refusing a kernel version with a path in it: $ver"
+		exit 0
+		;;
+esac
+
+# The newest complete kernel: vmlinuz + initrd (+ modules when there is a tree).
+newest=""
+for _k in $(ls -1 "$BOOT_DIR"/vmlinuz-* 2>/dev/null | sort -V); do
+	_rel="${_k##*/vmlinuz-}"
+	[ -f "$BOOT_DIR/initrd.img-$_rel" ] || continue
+	if [ -d "$MODULES_DIR" ] && [ ! -d "$MODULES_DIR/$_rel" ]; then
+		continue
+	fi
+	newest="$_rel"
+done
+
+if [ -n "$ver" ]; then
+	# Not complete yet (postinst.d before initramfs-tools made the initrd):
+	# the post-update.d run that follows does the sync.
+	if [ ! -f "$BOOT_DIR/vmlinuz-$ver" ] || [ ! -f "$BOOT_DIR/initrd.img-$ver" ]; then
+		exit 0
+	fi
+	if [ "$ver" != "$newest" ]; then
+		printf 'zz-hayato-boot: %s is not the newest kernel (%s); boot target left on %s\n' \
+			"$ver" "${newest:-none}" "${newest:-the current kernel}"
+		exit 0
+	fi
+	if [ -d "$PKG_DTB_PREFIX$ver" ]; then
+		# Copied aside and swapped in, so a failed copy keeps the old DTBs.
+		rm -rf "$BOOT_DIR/dtbs.hayato-new"
+		if mkdir -p "$BOOT_DIR/dtbs.hayato-new" &&
+			cp -a "$PKG_DTB_PREFIX$ver/." "$BOOT_DIR/dtbs.hayato-new/"; then
+			rm -rf "$BOOT_DIR/dtbs" && mv "$BOOT_DIR/dtbs.hayato-new" "$BOOT_DIR/dtbs" || {
+				warn_sync "could not replace $BOOT_DIR/dtbs"
+				exit 0
+			}
+		else
+			rm -rf "$BOOT_DIR/dtbs.hayato-new"
+			warn_sync "could not copy $PKG_DTB_PREFIX$ver to $BOOT_DIR/dtbs"
+			exit 0
+		fi
+	fi
+fi
+
+# Never sync the boot target from a chroot (image builds): /proc there
+# describes the host, and the image's boot target is written by the build.
+_root_id="$(stat -Lc %d:%i / 2>/dev/null || true)"
+_pid1_id="$(stat -Lc %d:%i /proc/1/root 2>/dev/null || true)"
+if [ -n "$_root_id" ] && [ -n "$_pid1_id" ] && [ "$_root_id" != "$_pid1_id" ]; then
+	exit 0
+fi
+
+_sig=""
+if [ -n "$ver" ] && [ -d "$RUN_DIR" ]; then
+	_sig="$(stat -c '%Y:%s' "$BOOT_DIR/vmlinuz-$ver" "$BOOT_DIR/initrd.img-$ver" 2>/dev/null | tr '\n' ' ' || true)"
+	_stamp="$RUN_DIR/hayato-boot-synced-$ver"
+	if [ -n "$_sig" ] && [ -f "$_stamp" ] && [ "$(cat "$_stamp" 2>/dev/null || true)" = "$_sig" ]; then
+		exit 0
+	fi
+fi
+
+if [ -x "$INSTALL_BOOT" ] && findmnt -n -o UUID / >/dev/null 2>&1; then
+	if CONFIRM=yes TARGET_KERNEL_RELEASE="$ver" "$INSTALL_BOOT"; then
+		if [ -n "$_sig" ]; then
+			printf '%s' "$_sig" >"$RUN_DIR/hayato-boot-synced-$ver" 2>/dev/null || true
+		fi
+	else
+		# No stamp: the next kernel or initramfs run tries again.
+		warn_sync "boot sync for kernel ${ver:-?} failed (exit $?)"
+	fi
+fi
+exit 0

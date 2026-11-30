@@ -42,6 +42,11 @@ wpasupplicant
 wireless-regdb
 iw
 openssh-server
+# openssh-client: the server does not depend on the client, and every install
+# uses --no-install-recommends, so without this line the image boots with sshd
+# but no ssh/scp/sftp: git over ssh, `rsync -e ssh` and `ssh` itself fail with
+# "cannot run ssh: No such file or directory".
+openssh-client
 
 # filesystems / storage
 e2fsprogs
@@ -50,6 +55,9 @@ parted
 # rsync: `hayato installer` (and fallback install-emmc.sh) copies the running
 # system to internal storage with it, so it must exist on the device.
 rsync
+# gpgv: `hayato-apt upgrade-from-github` verifies the release InRelease with it
+# and refuses to install anything without it (hayato-core Depends on it).
+gpgv
 
 # diagnostics
 # iw: the wireless interface and regulatory domain are otherwise invisible to

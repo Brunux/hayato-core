@@ -59,6 +59,14 @@ trap cleanup_mounts EXIT
 log "Device : $DEVICE ($DEVICE_ARCH)"
 log "Kernel : $KERNEL_FLAVOR $KERNEL_RELEASE"
 log "Rootfs : $ROOTFS"
+# The tree below is wiped with rm -rf: an inherited ROOTFS=/ or ROOTFS=$HOME
+# must never get that far. Only a directory strictly inside $WORK_DIR is built.
+_rootfs_abs="$(readlink -m "$ROOTFS")"
+_work_abs="$(readlink -m "$WORK_DIR")"
+case "$_rootfs_abs" in
+	"$_work_abs"/?*) ;;
+	*) die "ROOTFS=$ROOTFS is not inside WORK_DIR=$WORK_DIR; refusing to wipe it" ;;
+esac
 
 log "debootstrap $DEBIAN_SUITE/$DEBIAN_ARCH"
 cleanup_mounts
@@ -88,12 +96,11 @@ cp "$PACKAGES_DIR"/*.list "$ROOTFS/tmp/packages/"
 cp "$UI_DIR/packages.list" "$ROOTFS/tmp/packages/$UI.list"
 
 # Stage hardware-specific board files before the UI overlay so each layer owns its files.
+# The shared devices/_common layer goes first and the board's files win.
 rm -rf "$ROOTFS/tmp/device-files"
-if [ -d "$DEVICE_DIR/files" ]; then
-	cp -a "$DEVICE_DIR/files" "$ROOTFS/tmp/device-files"
-	chown -R root:root "$ROOTFS/tmp/device-files"
-	chmod -R u=rwX,go=rX "$ROOTFS/tmp/device-files"
-fi
+stage_device_overlay "$ROOTFS/tmp/device-files"
+chown -R root:root "$ROOTFS/tmp/device-files"
+chmod -R u=rwX,go=rX "$ROOTFS/tmp/device-files"
 
 # The UI file tree is staged aside; rootfs-setup.sh decides where it goes.
 # The staged copy is normalised to root:root because `cp -a` would otherwise
@@ -108,11 +115,11 @@ fi
 # Stage FHS runtime helpers (/usr/libexec/hayato & /etc/hayato) so the running
 # device manages boot, eMMC installation, backup, and system verification without
 # needing a checkout in ~/Dev/.
-rm -rf "$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt"
-mkdir -p "$ROOTFS/tmp/hayato-runtime/boot" "$ROOTFS/tmp/hayato-runtime/check" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt"
+rm -rf "$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt" "$ROOTFS/tmp/hayato-hooks"
+mkdir -p "$ROOTFS/tmp/hayato-runtime/boot" "$ROOTFS/tmp/hayato-runtime/check" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt" "$ROOTFS/tmp/hayato-hooks"
 cp "$CORE_DIR"/boot/*.sh "$ROOTFS/tmp/hayato-runtime/boot/"
 cp "$CORE_DIR/VERSION" "$ROOTFS/tmp/hayato-runtime/VERSION"
-for _rt in lib.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
+for _rt in lib.sh lib-disk.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
 	make-kpart.sh backup-system.sh restore-system.sh wifi.sh check-system.sh check-core.sh hayato-apt.sh; do
 	[ -f "$CORE_DIR/scripts/$_rt" ] && cp "$CORE_DIR/scripts/$_rt" "$ROOTFS/tmp/hayato-runtime/"
 done
@@ -120,13 +127,14 @@ if [ -d "$CORE_DIR/apt" ]; then
 	cp -a "$CORE_DIR/apt/." "$ROOTFS/tmp/hayato-apt/"
 fi
 cp "$CORE_DIR/scripts/check-core.sh" "$ROOTFS/tmp/hayato-runtime/check/10-core.sh"
+install -m 0755 "$CORE_DIR/scripts/zz-hayato-boot" "$ROOTFS/tmp/hayato-hooks/zz-hayato-boot"
 [ -f "$DEVICE_DIR/check-device.sh" ] && cp "$DEVICE_DIR/check-device.sh" "$ROOTFS/tmp/hayato-runtime/check/20-device.sh"
 [ -f "$DESKTOP_REPO/scripts/check-desktop.sh" ] && cp "$DESKTOP_REPO/scripts/check-desktop.sh" "$ROOTFS/tmp/hayato-runtime/check/30-desktop.sh"
 printf '%s\n' "$DEVICE" >"$ROOTFS/tmp/hayato-etc/device"
 cp "$DEVICE_DIR/deviceinfo" "$ROOTFS/tmp/hayato-etc/deviceinfo"
 [ -f "$DEVICE_DIR/kernel" ] && cp "$DEVICE_DIR/kernel" "$ROOTFS/tmp/hayato-etc/kernel"
 [ -f "$DEVICE_DIR/kernel-cmdline.conf" ] && cp "$DEVICE_DIR/kernel-cmdline.conf" "$ROOTFS/tmp/hayato-etc/kernel-cmdline.conf"
-chown -R root:root "$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt"
+chown -R root:root "$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt" "$ROOTFS/tmp/hayato-hooks"
 # The one agent the image ships (see the Agents section of scripts/lib.sh): its
 # tarball is fetched here, verified against the committed pin, and handed to
 # rootfs-setup.sh, which extracts it into the user's ~/.opencode/bin. Cached in
@@ -215,7 +223,7 @@ if [ -d "$WIFI_DIR" ]; then
 fi
 
 rm -rf "$ROOTFS/tmp/packages" "$ROOTFS/tmp/device-files" "$ROOTFS/tmp/ui-files" \
-	"$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt" "$ROOTFS/tmp/repo" \
+	"$ROOTFS/tmp/hayato-runtime" "$ROOTFS/tmp/hayato-etc" "$ROOTFS/tmp/hayato-apt" "$ROOTFS/tmp/hayato-hooks" "$ROOTFS/tmp/repo" \
 	"$ROOTFS/tmp/opencode.tgz" "$ROOTFS/tmp/editxr.tgz" "$ROOTFS/root/rootfs-setup.sh"
 
 # Whatever is built here ships as a disk (write-sd.sh, make-image.sh) or is

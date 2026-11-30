@@ -2,6 +2,11 @@
 # Standard UEFI EBBR boot backend (GPT EFI System Partition + ext4 root + systemd-boot).
 # Implements the uniform hayato-core boot_* interface.
 
+# Shared disk rails (partition enumeration, mounted/udisks2 refusal, label
+# and mount re-checks): the same ones depthcharge gets through lib-cgpt.sh.
+# shellcheck disable=SC1091
+. "${CORE_SCRIPTS_DIR:-$CORE_DIR/scripts}/lib-disk.sh"
+
 UEFI_ESP_MIB="${deviceinfo_boot_size_mib:-256}"
 
 _uefi_wait_parts() {
@@ -12,37 +17,10 @@ _uefi_wait_parts() {
 	command -v udevadm >/dev/null 2>&1 && udevadm settle || sleep 2
 }
 
-_uefi_ensure_part_node() {
-	local disk="$1" partn="$2" part="" sys="" devnum="" kname=""
-	part="$(lsblk -nro PATH,PARTN "$disk" 2>/dev/null | awk -v n="$partn" '$2 == n { print $1; exit }')"
-	if [ -n "$part" ] && [ -b "$part" ]; then
-		printf '%s\n' "$part"
-		return 0
-	fi
-	kname="$(basename "$disk")"
-	for sys in "/sys/block/${kname}/${kname}p${partn}" "/sys/block/${kname}/${kname}${partn}"; do
-		if [ -r "$sys/dev" ]; then
-			devnum="$(tr -d ' \t\r\n' <"$sys/dev")"
-			case "$disk" in
-			*[0-9]) part="${disk}p${partn}" ;;
-			*) part="${disk}${partn}" ;;
-			esac
-			if [ ! -b "$part" ] && [ -n "${devnum%:*}" ] && [ -n "${devnum#*:}" ]; then
-				mknod -m 0660 "$part" b "${devnum%:*}" "${devnum#*:}" 2>/dev/null || true
-			fi
-			if [ -b "$part" ]; then
-				printf '%s\n' "$part"
-				return 0
-			fi
-		fi
-	done
-	printf '%s\n' "$part"
-}
-
 _uefi_parts() {
 	local disk="$1"
-	EFI_PART="$(_uefi_ensure_part_node "$disk" 1)"
-	ROOT_PART="$(_uefi_ensure_part_node "$disk" 2)"
+	EFI_PART="$(_ensure_part_node "$disk" 1)"
+	ROOT_PART="$(_ensure_part_node "$disk" 2)"
 	[ -n "$EFI_PART" ] && [ -n "$ROOT_PART" ] || die "could not resolve UEFI partitions on $disk"
 	[ "$EFI_PART" != "$disk" ] && [ "$ROOT_PART" != "$disk" ] ||
 		die "refusing to operate on whole disk $disk"
@@ -50,17 +28,7 @@ _uefi_parts() {
 }
 
 boot_release() {
-	local disk="$1" p
-	for p in "$disk" "${disk}p"* "${disk}"[0-9]*; do
-		[ -b "$p" ] || continue
-		if findmnt -rn -S "$p" >/dev/null 2>&1 || grep -qs "^$p " /proc/mounts; then
-			die "$p is mounted; unmount it first (udisksctl unmount -b $p)"
-		fi
-		swapoff "$p" 2>/dev/null || true
-	done
-	if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet udisks2 2>/dev/null; then
-		die "udisks2 is running; stop it first: sudo systemctl stop udisks2"
-	fi
+	disk_release "$1"
 }
 
 boot_layout_create() {
@@ -79,6 +47,10 @@ boot_layout_create() {
 boot_layout_mount() {
 	local disk="$1" mnt="$2"
 	_uefi_parts "$disk"
+	disk_assert_label "$EFI_PART" hayato_efi
+	disk_assert_label "$ROOT_PART" hayato_root
+	disk_assert_unmounted "$EFI_PART" "$ROOT_PART"
+	command -v mkfs.vfat >/dev/null || die "no mkfs.vfat on this system (install dosfstools)"
 	log "Formatting $EFI_PART (vfat, label HAYATO_EFI)"
 	mkfs.vfat -F 32 -n HAYATO_EFI "$EFI_PART" >/dev/null
 	BOOT_UUID="$(blkid -s UUID -o value "$EFI_PART")"
@@ -95,8 +67,10 @@ boot_layout_mount() {
 
 boot_layout_umount() {
 	local mnt="$1"
-	mountpoint -q "$mnt/boot/efi" && umount "$mnt/boot/efi" || true
-	mountpoint -q "$mnt" && umount "$mnt" || true
+	sync
+	if mountpoint -q "$mnt/boot/efi"; then umount "$mnt/boot/efi" || return 1; fi
+	if mountpoint -q "$mnt"; then umount "$mnt" || return 1; fi
+	return 0
 }
 
 boot_write_fstab() {
@@ -108,50 +82,66 @@ EOF
 }
 
 # Populate systemd-boot / EFI fallback inside <rootfs>/boot/efi.
+#
+# Boots the newest complete kernel (boot_newest_kernel, the rule all backends
+# share) and keeps exactly one rollback slot, hayato-prev.conf. The slot is
+# only *moved* when the active kernel changes: a second sync of the same kernel
+# (any `update-initramfs -u` after an upgrade) keeps the previous slot and its
+# files, and the prune deletes only what neither entry references.
 boot_install() {
 	local rootfs="$1" _target="${2:-}" cmdline_extra="${3:-}"
 	local esp="$rootfs/boot/efi"
 	local vmlinuz initrd cmdline rel dtb_rel=""
+	local entries="$esp/loader/entries"
 
-	vmlinuz="$(ls -1 "$rootfs/boot"/vmlinuz-* 2>/dev/null | sort -V | tail -n1)"
-	[ -f "$vmlinuz" ] || die "no vmlinuz-* in $rootfs/boot"
-	rel="$(basename "$vmlinuz")"
-	rel="${rel#vmlinuz-}"
+	rel="$(boot_newest_kernel "$rootfs")" ||
+		die "no complete kernel (vmlinuz-*, initrd.img-*) in $rootfs/boot"
+	vmlinuz="$rootfs/boot/vmlinuz-$rel"
 	initrd="$rootfs/boot/initrd.img-$rel"
-	[ -f "$initrd" ] || die "no initrd.img-$rel in $rootfs/boot"
 
 	cmdline="$(_boot_build_cmdline "$rootfs" "$cmdline_extra")"
 
-	mkdir -p "$esp/hayato" "$esp/loader/entries" "$esp/EFI/BOOT"
+	mkdir -p "$esp/hayato" "$entries" "$esp/EFI/BOOT"
 
-	# Preserve the previously active kernel entry as a rollback slot when upgrading.
-	local prev_rel=""
-	if [ -f "$esp/loader/entries/hayato.conf" ]; then
-		prev_rel="$(sed -n 's|^linux[[:space:]]\+/hayato/vmlinuz-||p' "$esp/loader/entries/hayato.conf" | head -n1)"
-		if [ -n "$prev_rel" ] && [ "$prev_rel" != "$rel" ] && [ -f "$esp/hayato/vmlinuz-$prev_rel" ]; then
-			sed "s|^title[[:space:]].*|title   Hayato (previous: $prev_rel)|" \
-				"$esp/loader/entries/hayato.conf" >"$esp/loader/entries/hayato-prev.conf"
+	local cur_rel="" prev_rel=""
+	[ -f "$entries/hayato.conf" ] &&
+		cur_rel="$(sed -n 's|^linux[[:space:]]\+/hayato/vmlinuz-||p' "$entries/hayato.conf" | head -n1)"
+	if [ -n "$cur_rel" ] && [ "$cur_rel" != "$rel" ] &&
+		[ -f "$esp/hayato/vmlinuz-$cur_rel" ] && [ -f "$esp/hayato/initrd.img-$cur_rel" ]; then
+		# The active kernel changes: it becomes the rollback slot.
+		prev_rel="$cur_rel"
+		sed "s|^title[[:space:]].*|title   Hayato (previous: $prev_rel)|" \
+			"$entries/hayato.conf" >"$entries/hayato-prev.conf"
+	elif [ -f "$entries/hayato-prev.conf" ]; then
+		# Same kernel again (or no usable active entry): keep the slot it had.
+		prev_rel="$(sed -n 's|^linux[[:space:]]\+/hayato/vmlinuz-||p' "$entries/hayato-prev.conf" | head -n1)"
+		if [ -z "$prev_rel" ] || [ "$prev_rel" = "$rel" ] ||
+			[ ! -f "$esp/hayato/vmlinuz-$prev_rel" ] || [ ! -f "$esp/hayato/initrd.img-$prev_rel" ]; then
+			# A slot pointing at missing files only fails at the boot menu.
+			rm -f "$entries/hayato-prev.conf"
+			prev_rel=""
 		fi
 	fi
 
 	cp "$vmlinuz" "$esp/hayato/vmlinuz-$rel"
 	cp "$initrd" "$esp/hayato/initrd.img-$rel"
 
-	# Prune stale kernel/initrd pairs from the 256 MiB ESP, keeping only current + previous.
+	# Prune stale kernel/initrd pairs from the 256 MiB ESP, keeping only the
+	# files the two entries reference.
 	local old_f old_rel
 	for old_f in "$esp/hayato"/vmlinuz-* "$esp/hayato"/initrd.img-*; do
 		[ -f "$old_f" ] || continue
 		old_rel="$(basename "$old_f")"
 		old_rel="${old_rel#vmlinuz-}"
 		old_rel="${old_rel#initrd.img-}"
-		if [ "$old_rel" != "$rel" ] && [ "$old_rel" != "$prev_rel" ]; then
+		if [ "$old_rel" != "$rel" ] && { [ -z "$prev_rel" ] || [ "$old_rel" != "$prev_rel" ]; }; then
 			rm -f "$old_f"
 		fi
 	done
 
 	if [ -n "${deviceinfo_dtb:-}" ] && [ -d "$rootfs/boot/dtbs" ]; then
 		local dtb_match
-		dtb_match="$(find "$rootfs/boot/dtbs" -type f -path "$rootfs/boot/dtbs/$deviceinfo_dtb" 2>/dev/null | head -n1 || true)"
+		dtb_match="$(boot_dtb_match "$rootfs/boot/dtbs")"
 		if [ -n "$dtb_match" ]; then
 			dtb_rel="${dtb_match#"$rootfs/boot/dtbs/"}"
 			mkdir -p "$esp/hayato/dtbs/$(dirname "$dtb_rel")"
@@ -195,15 +185,9 @@ EOF
 }
 
 boot_update_running() {
-	local root_uuid extra="" resume_arg=""
+	local root_uuid extra=""
 	root_uuid="$(findmnt -n -o UUID / 2>/dev/null || true)"
 	[ -n "$root_uuid" ] && extra="root=UUID=$root_uuid rootwait rw"
-	if [ -r /proc/cmdline ]; then
-		for tok in $(cat /proc/cmdline); do
-			case "$tok" in
-				resume=*|resume_offset=*) resume_arg="$resume_arg $tok" ;;
-			esac
-		done
-	fi
-	boot_install / / "${extra}${resume_arg}"
+	extra="${extra}$(boot_resume_args)"
+	boot_install / / "$extra"
 }

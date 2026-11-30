@@ -22,6 +22,13 @@
 #     built from a tree that has been used must not ship it signed in.
 #   * the build root itself ($HOME/.cache/debian-aarch64) contains the exported
 #     Wi-Fi profiles, so a copy of it inside an artifact leaks them too.
+#   * Hayato Connect's identity key and paired-device list
+#     (~/.local/share/hayato/connect, ~/.config/hayato/connect) and Cassette's
+#     Spotify refresh token (~/.config/hayato/cassette/spotify.json): a used tree
+#     would ship the maintainer's identity and sign-ins (G-019).
+#   * browser profiles and keyrings (~/.config/chromium beyond the seed files
+#     the desktop ships, ~/.mozilla, ~/.local/share/keyrings) hold cookies and
+#     saved passwords.
 #
 # Two consequences shape this file:
 #
@@ -38,7 +45,9 @@
 #    because the image ships sshd-keygen.service (wanted by ssh.service), which
 #    generates the ones it is missing.
 
-# rsync patterns, anchored at the transfer root. Also excludes the build
+# rsync patterns, anchored at the transfer root (first match wins; a `+ ` line
+# keeps a path a later rule would drop: the seed Chromium profile the desktop
+# ships is kept, everything a browsing session adds is not). Also excludes the build
 # leftovers that would otherwise be deleted after being copied (see above) and
 # /boot/efi (FAT32 ESP mounted by boot/uefi.sh before rsync and populated by
 # boot_install afterward).
@@ -75,6 +84,23 @@ DIST_EXCLUDES='
 /home/*/.cache/opencode/
 /home/*/.config/opencode/service.json
 /home/*/.config/opencode/auth.json
+/home/*/.config/hayato/connect/
+/home/*/.local/share/hayato/connect/
+/home/*/.config/hayato/cassette/spotify.json
+/home/*/.cache/hayato/
++ /home/*/.config/chromium/First Run
++ /home/*/.config/chromium/Local State
++ /home/*/.config/chromium/Default/
++ /home/*/.config/chromium/Default/Preferences
+- /home/*/.config/chromium/Default/*
+- /home/*/.config/chromium/*
+/home/*/.cache/chromium/
+/home/*/.mozilla/
+/home/*/.local/share/keyrings/
+/root/.cache/
+/root/.local/
+/root/.config/gh/
+/var/log/journal/*
 /var/log/bootstrap.log
 /var/cache/apt/archives/*.deb
 /var/cache/apt/archives/partial/
@@ -88,11 +114,25 @@ dist_write_excludes() {
 	printf '%s\n' "$DIST_EXCLUDES" | sed '/^$/d' >"$1"
 }
 
+# dist_clear_outputs <outdir> <device>: remove what a previous make-release run
+# left in a reused output directory, so an old package version or another
+# kernel flavor's .deb is never staged and checksummed again (A-019). Only the
+# files make-release.sh writes are touched; anything else in the directory stays.
+dist_clear_outputs() {
+	_o="${1%/}"
+	[ -n "$_o" ] && [ -n "${2:-}" ] || die "dist_clear_outputs: usage: dist_clear_outputs <outdir> <device>"
+	[ -d "$_o" ] || return 0
+	rm -f "$_o"/*.deb "$_o/SHA256SUMS" "$_o/$2.img" "$_o/$2.img.xz"
+}
+
 # Make sure the state above is absent from a rootfs tree (an image mount or a
 # staging tree), for callers that did not use DIST_EXCLUDES. Destructive by
 # design: it runs on a copy, never on $ROOTFS.
 dist_sanitize() {
 	_d="${1%/}"
+	# "" or "/" makes "$_d/etc" the host's /etc: refuse before the first rm.
+	[ -n "$_d" ] && [ "$(readlink -f "$_d")" != / ] ||
+		die "dist_sanitize: refusing to sanitize the host root ('${1:-}')"
 	[ -d "$_d/etc" ] || die "dist_sanitize: $_d does not look like a root filesystem"
 
 	log "Sanitizing $_d for publication"
@@ -125,6 +165,19 @@ dist_sanitize() {
 		"${_d:?}"/home/*/.netrc "${_d:?}"/home/*/.git-credentials "${_d:?}"/home/*/.claude.json
 	rm -rf "${_d:?}"/home/*/.codex "${_d:?}"/home/*/.claude "${_d:?}"/home/*/.gemini \
 		"${_d:?}"/home/*/.config/gh
+	# Hayato Connect identity + trust store, Cassette's Spotify token, browser
+	# profiles and keyrings (see the header).
+	rm -rf "${_d:?}"/home/*/.config/hayato/connect "${_d:?}"/home/*/.local/share/hayato/connect \
+		"${_d:?}"/home/*/.cache/hayato "${_d:?}"/home/*/.cache/chromium \
+		"${_d:?}"/home/*/.mozilla "${_d:?}"/home/*/.local/share/keyrings
+	rm -f "${_d:?}"/home/*/.config/hayato/cassette/spotify.json
+	for _c in "$_d"/home/*/.config/chromium; do
+		[ -d "$_c" ] || continue
+		find "$_c" -mindepth 1 -maxdepth 1 ! -name 'First Run' ! -name 'Local State' ! -name Default \
+			-exec rm -rf {} +
+		[ -d "$_c/Default" ] && find "$_c/Default" -mindepth 1 -maxdepth 1 ! -name Preferences -exec rm -rf {} +
+	done
+	rm -rf "$_d/root/.cache" "$_d/root/.local" "$_d/root/.config/gh"
 	rm -rf "${_d:?}"/var/log/journal/*
 	rm -f "$_d/var/log/bootstrap.log"
 	rm -rf "$_d/tmp/repo"
@@ -160,11 +213,73 @@ dist_assert_clean() {
 		_bad="$_bad$_d/home/*/.local/share/opencode (not empty)"
 	fi
 
+	# Every other path the header names: a file or a non-empty directory left
+	# behind means DIST_EXCLUDES or dist_sanitize missed it (A-017, G-019).
+	# Globs that match nothing stay literal, and `[ -e ]` is false for them.
+	for _p in \
+		"$_d"/root/.bash_history "$_d"/root/.cache "$_d"/root/.local "$_d"/root/.config/gh \
+		"$_d"/home/*/.bash_history "$_d"/home/*/.zsh_history "$_d"/home/*/.python_history \
+		"$_d"/home/*/.lesshst "$_d"/home/*/.viminfo "$_d"/home/*/.netrc "$_d"/home/*/.git-credentials \
+		"$_d"/home/*/.codex "$_d"/home/*/.claude "$_d"/home/*/.claude.json "$_d"/home/*/.gemini \
+		"$_d"/home/*/.config/gh "$_d"/home/*/.ssh \
+		"$_d"/home/*/.local/state/opencode "$_d"/home/*/.cache/opencode \
+		"$_d"/home/*/.config/opencode/service.json "$_d"/home/*/.config/opencode/auth.json \
+		"$_d"/home/*/.config/hayato/connect "$_d"/home/*/.local/share/hayato/connect \
+		"$_d"/home/*/.config/hayato/cassette/spotify.json "$_d"/home/*/.cache/hayato \
+		"$_d"/home/*/.cache/chromium "$_d"/home/*/.mozilla \
+		"$_d"/home/*/.local/share/keyrings \
+		"$_d"/var/lib/hayato/greeter/state.toml "$_d"/var/lib/hayato/greeter/state.json; do
+		[ -e "$_p" ] || continue
+		if [ -d "$_p" ] && [ -z "$(find "$_p" -mindepth 1 -print -quit 2>/dev/null || true)" ]; then
+			continue
+		fi
+		_bad="$_bad
+$_p"
+	done
+	# Chromium: only the seed profile the desktop ships may be present.
+	_cr="$(find "$_d"/home/*/.config/chromium -mindepth 1 \
+		! -path '*/chromium/First Run' ! -path '*/chromium/Local State' \
+		! -path '*/chromium/Default' ! -path '*/chromium/Default/Preferences' \
+		-print -quit 2>/dev/null || true)"
+	if [ -n "$_cr" ]; then
+		_bad="$_bad
+$_cr (Chromium profile state beyond the shipped seed)"
+	fi
+	if [ -n "$(find "$_d/var/log/journal" -type f -print -quit 2>/dev/null || true)" ]; then
+		_bad="$_bad
+$_d/var/log/journal (has journal files)"
+	fi
+
 	if [ -n "$_bad" ]; then
-		printf '%s\n' "$_bad" | sed 's/^/  /' >&2
+		printf '%s\n' "$_bad" | sed '/^$/d; s/^/  /' >&2
 		die "refusing to publish: $_d still carries state that is not meant to leave this machine"
 	fi
-	log "Clean: no Wi-Fi profile, host key or machine id in $_d"
+	dist_warn_unknown_home "$_d"
+	log "Clean: no Wi-Fi profile, host key, machine id or credential store in $_d"
+}
+
+# The lists above are a deny-list: a credential directory nobody added to them
+# ships. Name every top-level entry of a home that the image does not put there
+# itself (desktop uis/*/files/home, the XDG folders, ~/.opencode, ~/Dev), so a
+# new one is seen at release time.
+DIST_HOME_ALLOW='.bashrc .bash_logout .profile .config .local .cache .opencode Dev Pictures Documents Downloads Music Videos'
+dist_warn_unknown_home() {
+	_d="${1%/}"
+	_unknown=""
+	for _h in "$_d"/home/*; do
+		[ -d "$_h" ] || continue
+		for _e in "$_h"/.[!.]* "$_h"/*; do
+			[ -e "$_e" ] || continue
+			case " $DIST_HOME_ALLOW " in
+			*" ${_e##*/} "*) ;;
+			*) _unknown="$_unknown ${_e#"$_d"}" ;;
+			esac
+		done
+	done
+	if [ -n "$_unknown" ]; then
+		warn "unexpected entries in the shipped home (review them for credentials):$_unknown"
+	fi
+	return 0
 }
 
 # Search the artifact itself (an image file, a staging tree) for the *contents*

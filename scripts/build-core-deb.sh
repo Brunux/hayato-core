@@ -29,7 +29,6 @@ install -d -m 0755 \
 	"$PKG/etc/kernel/postinst.d" \
 	"$PKG/etc/initramfs/post-update.d" \
 	"$PKG/etc/systemd/system/sshd-keygen.service.d" \
-	"$PKG/etc/systemd/system/systemd-user-sessions.service.d" \
 	"$PKG/etc/sysctl.d" \
 	"$PKG/etc/tmpfiles.d" \
 	"$PKG/etc/udev/rules.d"
@@ -39,7 +38,7 @@ for _b in "$CORE_DIR"/boot/*.sh; do
 	[ -f "$_b" ] || continue
 	install -m 0755 "$_b" "$PKG/usr/libexec/hayato/boot/$(basename "$_b")"
 done
-for _rt in lib.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh \
+for _rt in lib.sh lib-disk.sh lib-cgpt.sh lib-dist.sh install-emmc.sh install-boot.sh install-kpart.sh migrate-live-sudoers.sh \
 	make-kpart.sh backup-system.sh restore-system.sh wifi.sh check-system.sh check-core.sh hayato-apt.sh; do
 	[ -f "$CORE_DIR/scripts/$_rt" ] && install -m 0755 "$CORE_DIR/scripts/$_rt" "$PKG/usr/libexec/hayato/$_rt"
 done
@@ -99,50 +98,27 @@ ConditionFirstBoot=
 ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
 EOF
 
-cat >"$PKG/etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf" <<'EOF'
+# A drop-in cannot reset After= (systemd.unit(5)), so the unit is overridden
+# whole: systemd's own without network.target (same text as rootfs-setup.sh).
+cat >"$PKG/etc/systemd/system/systemd-user-sessions.service" <<'EOF'
+# Hayato: systemd's unit without After=network.target, so greetd does not wait
+# for NetworkManager (core/AGENTS.md "Boot-speed defaults").
 [Unit]
-After=
-After=remote-fs.target nss-user-lookup.target
+Description=Permit User Sessions
+Documentation=man:systemd-user-sessions.service(8)
+After=remote-fs.target nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop
 EOF
 
 ln -sfn /dev/null "$PKG/etc/systemd/system/systemd-binfmt.service"
 
-cat >"$PKG/etc/kernel/postinst.d/zz-hayato-boot" <<'EOF'
-#!/bin/sh
-# Sync packaged DTBs and refresh the active boot partition / entry (depthcharge, uefi, extlinux).
-set -eu
-ver="${1:-}"
-case "$ver" in
-	*/* | *..*) exit 1 ;;
-esac
-if [ -n "$ver" ] && [ -d "/usr/lib/linux-image-$ver" ]; then
-	rm -rf /boot/dtbs
-	mkdir -p /boot/dtbs
-	cp -a "/usr/lib/linux-image-$ver/." /boot/dtbs/
-fi
-_root_id="$(stat -Lc %d:%i / 2>/dev/null || true)"
-_pid1_id="$(stat -Lc %d:%i /proc/1/root 2>/dev/null || true)"
-if [ -n "$_root_id" ] && [ -n "$_pid1_id" ] && [ "$_root_id" != "$_pid1_id" ]; then
-	exit 0
-fi
-if [ -n "$ver" ] && { [ ! -f "/boot/vmlinuz-$ver" ] || [ ! -f "/boot/initrd.img-$ver" ]; }; then
-	exit 0
-fi
-if [ -n "$ver" ] && [ -d /run ]; then
-	_sig="$(stat -c '%Y:%s' "/boot/vmlinuz-$ver" "/boot/initrd.img-$ver" 2>/dev/null | tr '\n' ' ' || true)"
-	_stamp="/run/hayato-boot-synced-$ver"
-	if [ -n "$_sig" ] && [ -f "$_stamp" ] && [ "$(cat "$_stamp" 2>/dev/null || true)" = "$_sig" ]; then
-		exit 0
-	fi
-fi
-if [ -x /usr/libexec/hayato/install-boot.sh ] && findmnt -n -o UUID / >/dev/null 2>&1; then
-	CONFIRM=yes TARGET_KERNEL_RELEASE="$ver" /usr/libexec/hayato/install-boot.sh
-	if [ -n "$ver" ] && [ -d /run ] && [ -n "${_sig:-}" ]; then
-		printf '%s' "$_sig" >"/run/hayato-boot-synced-$ver" 2>/dev/null || true
-	fi
-fi
-EOF
-chmod 0755 "$PKG/etc/kernel/postinst.d/zz-hayato-boot"
+# One source for the hook (scripts/zz-hayato-boot), shared with rootfs-setup.sh.
+install -m 0755 "$CORE_DIR/scripts/zz-hayato-boot" "$PKG/etc/kernel/postinst.d/zz-hayato-boot"
 install -m 0755 "$PKG/etc/kernel/postinst.d/zz-hayato-boot" "$PKG/etc/initramfs/post-update.d/zz-hayato-boot"
 chmod -R go-w "$PKG"
 
@@ -156,12 +132,25 @@ Maintainer: Hayato <maintainers@hayato.org>
 Installed-Size: $INSTALLED_SIZE
 Section: admin
 Priority: required
+Depends: rsync, e2fsprogs, dosfstools, parted, kmod, initramfs-tools, gpgv
+Recommends: cgpt, vboot-kernel-utils, depthcharge-tools
 Homepage: https://github.com/Brunux/Hayato
 Description: Hayato core runtime helpers, boot backends, system tuning, and APT configuration
  Pluggable boot backends (depthcharge, uefi, extlinux), live kernel/kpart upgrade
  hooks, backup/restore utilities, zram/MGLRU/kyber tuning, modular health checks,
  and the Hayato APT repository keyring.
 EOF
+
+# User-tunable files: apt keeps a local edit instead of overwriting it. The
+# zz-hayato-boot hooks are deliberately not conffiles (they must track the
+# package). Every Depends above is in packages/base.list, so dpkg -i at image
+# build time never meets an unmet dependency.
+: >"$PKG/DEBIAN/conffiles"
+for _cf in /etc/systemd/zram-generator.conf /etc/sysctl.d/90-zram-emmc.conf \
+	/etc/initramfs-tools/conf.d/resume /etc/depthcharge-tools/config \
+	/etc/apt/sources.list.d/hayato.sources; do
+	[ -f "$PKG$_cf" ] && printf '%s\n' "$_cf" >>"$PKG/DEBIAN/conffiles"
+done
 
 cat >"$PKG/DEBIAN/postinst" <<EOF
 #!/bin/sh
@@ -183,6 +172,21 @@ cat >/etc/issue <<'ISSUE'
 Hayato $VERSION · light. fast. fun.
 \n · \l
 ISSUE
+
+# Debian's libpam reads /etc/pam.d only: copy a vendor-only service
+# (systemd-user, polkit-1) once; an existing /etc file is kept.
+for _v in /usr/lib/pam.d/*; do
+	[ -f "\$_v" ] || continue
+	[ -e "/etc/pam.d/\${_v##*/}" ] || install -m 0644 "\$_v" "/etc/pam.d/\${_v##*/}"
+done
+# Installed systems lose passwordless sudo on upgrade (owner decision round 2):
+# the old 99-<user> file and any live-rule copy go, unless an account has no
+# usable password (the script keeps it and warns). The live image is untouched.
+/usr/libexec/hayato/migrate-live-sudoers.sh || true
+
+# Superseded by the whole-unit override above (a drop-in cannot reset After=).
+rm -f /etc/systemd/system/systemd-user-sessions.service.d/90-no-network-wait.conf
+rmdir /etc/systemd/system/systemd-user-sessions.service.d 2>/dev/null || true
 
 if [ -f /etc/debian-aarch64-revision ]; then
 	sed -i "s|^version .*|version $VERSION|" /etc/debian-aarch64-revision

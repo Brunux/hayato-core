@@ -30,8 +30,10 @@ fi
 
 IMG="$OUTDIR/$DEVICE.img"
 
-mkdir -p "$OUTDIR"
 [ -d "$ROOTFS" ] || die "rootfs not found: $ROOTFS (run build-rootfs.sh first)"
+mkdir -p "$OUTDIR"
+# OUTDIR is reused between runs: stale packages would be checksummed and published.
+dist_clear_outputs "$OUTDIR" "$DEVICE"
 
 log "1/3 Image"
 "$CORE_DIR/scripts/make-image.sh" "$IMG" "$IMAGE_SIZE_MIB"
