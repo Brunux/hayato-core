@@ -49,7 +49,7 @@ disk_release() {
 		# `mountpoint -q "$_part"` is the obvious test and it is the wrong one:
 		# it asks whether that path *is* a mount point, which a device node never
 		# is. The mount table has to be searched by source instead.
-		if findmnt -rn -S "$_part" >/dev/null 2>&1 || grep -qs "^$_part " /proc/mounts; then
+		if findmnt -rn -S "$_part" >/dev/null 2>&1 || grep -qs "^$_part " "${HAYATO_PROC_MOUNTS:-/proc/mounts}"; then
 			die "$_part is mounted; unmount it first (udisksctl unmount -b $_part) and run again"
 		fi
 		swapoff "$_part" 2>/dev/null || true

@@ -224,6 +224,10 @@ assert_eq "6.12.2-hayato" "$(cat "$H/boot/dtbs/vendor/board.dtb")" "an incomplet
 		*) return 1 ;;
 		esac
 	}
+	# The host's own mount table is not the fixture: CI runners mount snaps
+	# on loop devices, so the /proc/mounts fallback reads an empty file here.
+	: >"$TMP/proc-mounts"
+	HAYATO_PROC_MOUNTS="$TMP/proc-mounts"
 	MOUNTED="/dev/loop12"
 	findmnt() { [ "$1" = "-rn" ] && [ "$2" = "-S" ] && [ "$3" = "$MOUNTED" ]; }
 	swapoff() { printf '%s\n' "$1" >>"$SWAPS"; }
