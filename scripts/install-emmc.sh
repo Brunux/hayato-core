@@ -80,18 +80,21 @@ MNT="$WORK_DIR/emmc-mnt-$DEVICE"
 trap 'boot_layout_umount "$MNT" >/dev/null 2>&1 || true' EXIT
 boot_layout_mount "$BLOCK" "$MNT"
 
-# Copy the running system. /boot ends up on the separate boot partition because
-# it is mounted inside the target, and everything volatile is left out so the
-# eMMC does not inherit the card's journal, caches and temporary files.
+# Copy the running system in two `--one-file-system` passes (`/` excluding
+# /boot, then /boot/ excluding /efi) so cross-filesystem hard links never hit
+# EXDEV, mounted removable media is never crossed, and $BUILD_ROOT plus the
+# regenerable caches from backup-system.sh (HAYATO_REGEN_EXCLUDES) stay out.
 log "Copying the running system to $MNT"
-rsync -aHAX --delete \
-	--exclude=/boot/efi \
-	--exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run \
-	--exclude=/mnt --exclude=/media --exclude="$MNT" --exclude="$WORK_DIR" \
-	--exclude=/tmp/* --exclude=/var/tmp/* \
+EXCLFILE="$WORK_DIR/install-excludes-$DEVICE.txt"
+install_write_excludes "$EXCLFILE" "$MNT"
+rsync -aHAX --one-file-system --delete \
 	--include=/var/cache/fontconfig/ --include=/var/cache/fontconfig/** \
-	--exclude=/var/cache/* --exclude=/var/log/journal/* \
+	--exclude-from="$EXCLFILE" \
 	/ "$MNT"/
+rm -f "$EXCLFILE"
+
+mkdir -p "$MNT/boot"
+rsync -aHAX --one-file-system --delete --exclude=/efi /boot/ "$MNT/boot"/
 
 # Those excludes are about *contents*, but the directories themselves are part
 # of a root filesystem: they are mount points, and the initramfs's run-init

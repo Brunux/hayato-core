@@ -230,4 +230,49 @@ assert_not_contains "$(cat "$TMP/pw-empty")" empty-ok "an empty install password
 assert_not_contains "$(cat "$TMP/pw-default")" default-ok "the live default password is refused"
 assert_contains "$(cat "$TMP/pw-good")" good-ok "a real password is accepted"
 
+# --- install-emmc excludes share HAYATO_REGEN_EXCLUDES and drop BUILD_ROOT ---
+INST_SRC="$TMP/inst-src"
+INST_DST="$TMP/inst-dst"
+INST_BUILD="$TMP/custom-build-root"
+mkdir -p "$INST_SRC/etc" "$INST_SRC/boot/efi" "$INST_SRC/home/alice/.cargo/registry" \
+	"$INST_SRC/home/alice/Tools" "$INST_SRC/var/cache/fontconfig" "$INST_SRC/var/cache/apt" \
+	"$INST_SRC/var/log/journal" "$INST_SRC/$INST_BUILD" \
+	"$INST_DST/boot/efi"
+printf 'keep\n' >"$INST_SRC/etc/hostname"
+printf 'fc\n' >"$INST_SRC/var/cache/fontconfig/cache-1"
+printf 'apt\n' >"$INST_SRC/var/cache/apt/pkg.bin"
+printf 'crate\n' >"$INST_SRC/home/alice/.cargo/registry/index"
+printf 'tool\n' >"$INST_SRC/home/alice/Tools/big"
+printf 'jrn\n' >"$INST_SRC/var/log/journal/system.journal"
+printf 'kern\n' >"$INST_SRC/boot/vmlinuz-test"
+printf 'esp\n' >"$INST_SRC/boot/efi/BOOTAA64.EFI"
+(
+	export BUILD_ROOT="$INST_BUILD"
+	export HAYATO_ALLOW_NO_DEVICE=1
+	unset DEVICE DEVICE_DIR
+	# shellcheck disable=SC1091
+	. "$ROOT/scripts/lib.sh"
+	write_regen_excludes "$TMP/backup-excl.txt" ./
+	install_write_excludes "$TMP/inst-excl.txt" "$INST_DST"
+	assert_true "backup excludes use ./ anchor" grep -qxF "./home/*/.cargo/registry" "$TMP/backup-excl.txt"
+	assert_true "install excludes reuse backup list" grep -qxF "/home/*/.cargo/registry" "$TMP/inst-excl.txt"
+	assert_true "install excludes drop BUILD_ROOT" grep -qxF "$INST_BUILD" "$TMP/inst-excl.txt"
+	assert_true "install excludes drop WORK_DIR" grep -qxF "$WORK_DIR" "$TMP/inst-excl.txt"
+	assert_true "install excludes drop /boot for pass 2" grep -qxF "/boot" "$TMP/inst-excl.txt"
+	rsync -aHAX --one-file-system --delete \
+		--include=/var/cache/fontconfig/ --include=/var/cache/fontconfig/** \
+		--exclude-from="$TMP/inst-excl.txt" \
+		"$INST_SRC"/ "$INST_DST"/
+	mkdir -p "$INST_DST/boot"
+	rsync -aHAX --one-file-system --delete --exclude=/efi "$INST_SRC/boot"/ "$INST_DST/boot"/
+)
+assert_true "install keeps /etc files" test -f "$INST_DST/etc/hostname"
+assert_true "install keeps fontconfig cache" test -f "$INST_DST/var/cache/fontconfig/cache-1"
+assert_false "install omits apt cache" test -e "$INST_DST/var/cache/apt/pkg.bin"
+assert_false "install omits cargo registry" test -e "$INST_DST/home/alice/.cargo/registry/index"
+assert_false "install omits ~/Tools" test -e "$INST_DST/home/alice/Tools/big"
+assert_false "install omits journal" test -e "$INST_DST/var/log/journal/system.journal"
+assert_true "install second pass copies /boot" test -f "$INST_DST/boot/vmlinuz-test"
+assert_false "install second pass keeps /boot/efi untouched" test -e "$INST_DST/boot/efi/BOOTAA64.EFI"
+
 finish

@@ -143,15 +143,17 @@ _core_fallback="${CORE_REPO:+$CORE_REPO/scripts/check-core.sh}"
 _device_fallback="${DEVICES_REPO:+$DEVICES_REPO/devices/$DEVICE/check-device.sh}"
 _desktop_fallback="${DESKTOP_REPO:+$DESKTOP_REPO/scripts/check-desktop.sh}"
 
-_run_hook "core"    "/usr/libexec/hayato/check/10-core.sh"    "$_core_fallback"
-_run_hook "device"  "/usr/libexec/hayato/check/20-device.sh"  "$_device_fallback"
-if [ "$_SESSION_FOUND" = none ]; then
-	# Root with no graphical session to run as: the desktop witness would read
-	# /root's config and runtime dir and report a dozen false session FAILs.
-	section "Desktop"
-	info "checks run as root with no graphical session: session checks skipped (run as the session user)"
-else
-	_run_hook "desktop" "/usr/libexec/hayato/check/30-desktop.sh" "$_desktop_fallback"
+if [ "${_CHECK_SYSTEM_SKIP_HOOKS:-0}" != 1 ]; then
+	_run_hook "core"    "/usr/libexec/hayato/check/10-core.sh"    "$_core_fallback"
+	_run_hook "device"  "/usr/libexec/hayato/check/20-device.sh"  "$_device_fallback"
+	if [ "$_SESSION_FOUND" = none ]; then
+		# Root with no graphical session to run as: the desktop witness would read
+		# /root's config and runtime dir and report a dozen false session FAILs.
+		section "Desktop"
+		info "checks run as root with no graphical session: session checks skipped (run as the session user)"
+	else
+		_run_hook "desktop" "/usr/libexec/hayato/check/30-desktop.sh" "$_desktop_fallback"
+	fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -187,12 +189,16 @@ section "Journal"
 if [ "$PRIV" != yes ]; then
 	skip "journalctl needs sudo -n here: the error-priority count is not read"
 else
-	_errs="$(asroot journalctl -b -p err --no-pager 2>/dev/null | grep -vc '^-- No entries --' || true)"
-	if [ "${_errs:-0}" -eq 0 ]; then
+	# WirePlumber's Bluetooth battery query prints NameHasNoOwner at session
+	# start while UPower is bus-activated and idle (HI-009: lazy by design).
+	_err_lines="$(asroot journalctl -b -p err --no-pager 2>/dev/null |
+		grep -vE '^$|^-- No entries --$|wireplumber(\[[0-9]+\])?:.*Failed to get percentage from UPower' || true)"
+	if [ -z "$_err_lines" ]; then
 		ok "no error-priority messages this boot"
 	else
+		_errs="$(printf '%s\n' "$_err_lines" | wc -l | tr -d ' ')"
 		warn "$_errs error-priority line(s) this boot; the last ones:"
-		asroot journalctl -b -p err --no-pager 2>/dev/null | tail -6 | sed 's/^/          /'
+		printf '%s\n' "$_err_lines" | tail -6 | sed 's/^/          /'
 	fi
 fi
 

@@ -58,29 +58,14 @@ ROOT_SRC="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
 [ "$DEST_SRC" != "$ROOT_SRC" ] ||
 	die "refusing to write the backup onto the filesystem it is backing up ($DEST is on $ROOT_SRC)"
 
-# Regenerable or per-user state. Anchored at the transfer root.
+# Regenerable or per-user state lives in HAYATO_REGEN_EXCLUDES (lib.sh) so
+# backup-system.sh and install-emmc.sh share one list.
 #
 # ~/.opencode is not in this list: the image ships OpenCode in that directory
 # (tools/opencode/), so excluding it would restore a system whose Agents menu has
 # no OpenCode. What that directory holds is the binary, not session state - the
 # sessions and sign-ins live in ~/.local/share/opencode, which a backup of the
 # user's own machine should carry.
-EXCLUDES='
-./home/*/.cache
-./home/*/.codex
-./home/*/Tools
-./home/*/go/pkg
-./home/*/.cargo/registry
-./home/*/.cargo/git
-./home/*/.local/share/Trash
-./home/*/.thumbnails
-./tmp/*
-./var/cache/*
-./var/tmp/*
-./var/log/journal
-./var/log/private/*
-./lost+found
-'
 
 HOST="$(hostname)"
 KERN_GUID="$(sed -n 's/.*kern_guid=\([^ ]*\).*/\1/p' /proc/cmdline)"
@@ -92,7 +77,7 @@ ROOT_UUID="$(blkid -s UUID -o value "$ROOT_SRC" 2>/dev/null || true)"
 log "Backup of $HOST -> $DEST ($DEST_SRC)"
 log "  kernel partition: ${KPART_PART:-not found (no kern_guid in /proc/cmdline)}"
 log "  root device     : $ROOT_SRC (UUID ${ROOT_UUID:-?}, disk ${ROOT_BLK:-?})"
-log "  excluded        :$(printf '%s\n' "$EXCLUDES" | sed '/^$/d;s|^\./| |' | tr -d '\n')"
+log "  excluded        :$(printf '%s\n' "$HAYATO_REGEN_EXCLUDES" | sed '/^$/d;s|^| |' | tr -d '\n')"
 [ -z "${BACKUP_EXCLUDES:-}" ] || log "  plus BACKUP_EXCLUDES: $BACKUP_EXCLUDES"
 
 # gzip is what macOS' own tar reads without extra tools, which is the point of the
@@ -101,7 +86,7 @@ COMPRESS="gzip"
 command -v pigz >/dev/null && COMPRESS="pigz"
 
 EXCLFILE="$WORK_DIR/backup-excludes.txt"
-printf '%s\n' "$EXCLUDES" >"$EXCLFILE"
+write_regen_excludes "$EXCLFILE" ./
 [ -z "${BACKUP_EXCLUDES:-}" ] || printf '%s\n' "$BACKUP_EXCLUDES" >>"$EXCLFILE"
 
 # A live filesystem changes while tar reads it: that is a warning (exit 1), not a

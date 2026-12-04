@@ -264,6 +264,135 @@ assert_eq "6.12.2-hayato" "$(cat "$H/boot/dtbs/vendor/board.dtb")" "an incomplet
 	assert_true "mmcblk10 holds its own root" disk_holds_root /dev/mmcblk10 /
 )
 
+# --- uefi & extlinux: fake-layout boot_layout_create/mount/fstab/umount ----
+(
+	export BUILD_ROOT="$TMP/build" HAYATO_DEVICES_DIR="$REPO" DEVICE=mock-uefi
+	. "$ROOT/scripts/lib.sh"
+	. "$BOOT_BACKEND"
+	log() { :; }
+	warn() { :; }
+	F="$TMP/uefi-layout"
+	mkdir -p "$F/dev" "$F/mnt"
+	: >"$F/dev/disk"
+	: >"$F/dev/diskp1"
+	: >"$F/dev/diskp2"
+	CALLS="$F/calls"
+	: >"$CALLS"
+	_is_block_dev() { [ -e "$1" ]; }
+	parted() { printf 'parted %s\n' "$*" >>"$CALLS"; }
+	partprobe() { :; }
+	partx() { :; }
+	udevadm() { :; }
+	sleep() { :; }
+	lsblk() {
+		case "$*" in
+		"-nro PATH,PARTN $F/dev/disk") printf '%s 1\n%s 2\n' "$F/dev/diskp1" "$F/dev/diskp2" ;;
+		"-nro PARTLABEL $F/dev/diskp1") printf '%s\n' "${P1_LABEL:-hayato_efi}" ;;
+		"-nro PARTLABEL $F/dev/diskp2") printf '%s\n' "${P2_LABEL:-hayato_root}" ;;
+		*) return 1 ;;
+		esac
+	}
+	blkid() {
+		case "$*" in
+		"-s UUID -o value $F/dev/diskp1") printf '1111-AAAA\n' ;;
+		"-s UUID -o value $F/dev/diskp2") printf '2222-BBBB\n' ;;
+		*) return 1 ;;
+		esac
+	}
+	findmnt() { [ -n "${MOUNTED_PART:-}" ] && [ "$3" = "$MOUNTED_PART" ]; }
+	mkfs.vfat() { printf 'mkfs.vfat %s\n' "$*" >>"$CALLS"; }
+	mkfs.ext4() { printf 'mkfs.ext4 %s\n' "$*" >>"$CALLS"; }
+	mount() { printf 'mount %s\n' "$*" >>"$CALLS"; }
+	mountpoint() { [ "$2" = "$F/mnt" ] || [ "$2" = "$F/mnt/boot/efi" ]; }
+	umount() {
+		printf 'umount %s\n' "$*" >>"$CALLS"
+		[ -z "${FAIL_UMOUNT:-}" ] || return 1
+	}
+	sync() { :; }
+
+	boot_layout_create "$F/dev/disk"
+	assert_contains "$(cat "$CALLS")" "mkpart hayato_efi fat32 1MiB" "uefi creates ESP partition"
+	assert_contains "$(cat "$CALLS")" "mkpart hayato_root ext4" "uefi creates root partition"
+	boot_layout_mount "$F/dev/disk" "$F/mnt"
+	assert_contains "$(cat "$CALLS")" "mkfs.vfat -F 32 -n HAYATO_EFI $F/dev/diskp1" "uefi formats ESP"
+	assert_contains "$(cat "$CALLS")" "mkfs.ext4 -F -q -L hayato_root $F/dev/diskp2" "uefi formats root"
+	assert_contains "$(cat "$CALLS")" "mount $F/dev/diskp2 $F/mnt" "uefi mounts root first"
+	assert_contains "$(cat "$CALLS")" "mount $F/dev/diskp1 $F/mnt/boot/efi" "uefi mounts ESP at /boot/efi"
+	mkdir -p "$F/mnt/etc"
+	boot_write_fstab "$F/mnt"
+	assert_contains "$(cat "$F/mnt/etc/fstab")" "UUID=2222-BBBB	/	ext4" "uefi fstab sets root UUID"
+	assert_contains "$(cat "$F/mnt/etc/fstab")" "UUID=1111-AAAA	/boot/efi	vfat" "uefi fstab sets ESP UUID"
+	expect_status 0 "uefi umount succeeds when mounts release" boot_layout_umount "$F/mnt"
+	FAIL_UMOUNT=1 expect_status 1 "uefi umount returns non-zero when umount fails" boot_layout_umount "$F/mnt"
+	P1_LABEL=wrong expect_status 1 "uefi refuses wrong ESP label before mkfs" boot_layout_mount "$F/dev/disk" "$F/mnt"
+	MOUNTED_PART="$F/dev/diskp2" expect_status 1 "uefi refuses auto-mounted partition before mkfs" boot_layout_mount "$F/dev/disk" "$F/mnt"
+)
+
+(
+	export BUILD_ROOT="$TMP/build" HAYATO_DEVICES_DIR="$REPO" DEVICE=mock-ext
+	. "$ROOT/scripts/lib.sh"
+	. "$BOOT_BACKEND"
+	log() { :; }
+	warn() { :; }
+	F="$TMP/ext-layout"
+	mkdir -p "$F/dev" "$F/mnt"
+	: >"$F/dev/disk"
+	: >"$F/dev/diskp1"
+	: >"$F/dev/diskp2"
+	CALLS="$F/calls"
+	: >"$CALLS"
+	_is_block_dev() { [ -e "$1" ]; }
+	parted() { printf 'parted %s\n' "$*" >>"$CALLS"; }
+	partprobe() { :; }
+	partx() { :; }
+	udevadm() { :; }
+	sleep() { :; }
+	lsblk() {
+		case "$*" in
+		"-nro PATH,PARTN $F/dev/disk") printf '%s 1\n%s 2\n' "$F/dev/diskp1" "$F/dev/diskp2" ;;
+		"-nro PARTLABEL $F/dev/diskp1") printf '%s\n' "${P1_LABEL:-hayato_boot}" ;;
+		"-nro PARTLABEL $F/dev/diskp2") printf '%s\n' "${P2_LABEL:-hayato_root}" ;;
+		*) return 1 ;;
+		esac
+	}
+	blkid() {
+		case "$*" in
+		"-s UUID -o value $F/dev/diskp1") printf '3333-CCCC\n' ;;
+		"-s UUID -o value $F/dev/diskp2") printf '4444-DDDD\n' ;;
+		*) return 1 ;;
+		esac
+	}
+	findmnt() { [ -n "${MOUNTED_PART:-}" ] && [ "$3" = "$MOUNTED_PART" ]; }
+	mkfs.ext2() { printf 'mkfs.ext2 %s\n' "$*" >>"$CALLS"; }
+	mkfs.ext4() { printf 'mkfs.ext4 %s\n' "$*" >>"$CALLS"; }
+	mount() { printf 'mount %s\n' "$*" >>"$CALLS"; }
+	mountpoint() { [ "$2" = "$F/mnt" ] || [ "$2" = "$F/mnt/boot" ]; }
+	umount() {
+		printf 'umount %s\n' "$*" >>"$CALLS"
+		[ -z "${FAIL_UMOUNT:-}" ] || return 1
+	}
+	sync() { :; }
+
+	EXTLINUX_BOOT_MIB=128 expect_status 1 "extlinux refuses boot partition below 256 MiB" boot_layout_create "$F/dev/disk"
+	boot_layout_create "$F/dev/disk"
+	assert_contains "$(cat "$CALLS")" "mkpart hayato_boot ext2 16MiB" "extlinux creates boot partition"
+	assert_contains "$(cat "$CALLS")" "set 1 legacy_boot on" "extlinux marks boot partition legacy_boot"
+	boot_layout_mount "$F/dev/disk" "$F/mnt"
+	assert_contains "$(cat "$CALLS")" "mkfs.ext2 -F -q -L hayato_boot $F/dev/diskp1" "extlinux formats boot"
+	assert_contains "$(cat "$CALLS")" "mkfs.ext4 -F -q -L hayato_root $F/dev/diskp2" "extlinux formats root"
+	assert_contains "$(cat "$CALLS")" "mount $F/dev/diskp2 $F/mnt" "extlinux mounts root first"
+	assert_contains "$(cat "$CALLS")" "mount $F/dev/diskp1 $F/mnt/boot" "extlinux mounts boot at /boot"
+	mkdir -p "$F/mnt/etc"
+	boot_write_fstab "$F/mnt"
+	assert_contains "$(cat "$F/mnt/etc/fstab")" "UUID=4444-DDDD	/	ext4" "extlinux fstab sets root UUID"
+	assert_contains "$(cat "$CALLS")" "mkfs.ext2" "extlinux uses BOOT_FS"
+	assert_contains "$(cat "$F/mnt/etc/fstab")" "UUID=3333-CCCC	/boot	ext2" "extlinux fstab sets boot UUID"
+	expect_status 0 "extlinux umount succeeds when mounts release" boot_layout_umount "$F/mnt"
+	FAIL_UMOUNT=1 expect_status 1 "extlinux umount returns non-zero when umount fails" boot_layout_umount "$F/mnt"
+	P1_LABEL=wrong expect_status 1 "extlinux refuses wrong boot label before mkfs" boot_layout_mount "$F/dev/disk" "$F/mnt"
+	MOUNTED_PART="$F/dev/diskp1" expect_status 1 "extlinux refuses auto-mounted partition before mkfs" boot_layout_mount "$F/dev/disk" "$F/mnt"
+)
+
 # --- lib-cgpt.sh: every kpart write is read back (A-002, A-005, A-022) ----
 (
 	die() { printf '[fail] %s\n' "$*" >&2; exit 1; }

@@ -463,6 +463,44 @@ sync_rootfs_to_mount() {
 	rsync -aHAX --delete --exclude=/efi "$src/boot"/ "$dst/boot"/
 }
 
+# Regenerable or per-user state omitted by both backup-system.sh (tar, `./`)
+# and install-emmc.sh (rsync, `/`). Keep a single source so the installer never
+# clones build caches or tool state that backups intentionally leave out.
+HAYATO_REGEN_EXCLUDES='
+home/*/.cache
+home/*/.codex
+home/*/Tools
+home/*/go/pkg
+home/*/.cargo/registry
+home/*/.cargo/git
+home/*/.local/share/Trash
+home/*/.thumbnails
+tmp/*
+var/cache/*
+var/tmp/*
+var/log/journal
+var/log/private/*
+lost+found
+'
+
+write_regen_excludes() {
+	local dst="${1:-}" prefix="${2:-/}"
+	[ -n "$dst" ] || die "write_regen_excludes: no destination file given"
+	printf '%s\n' "$HAYATO_REGEN_EXCLUDES" | sed '/^$/d' | sed "s|^|${prefix}|" >"$dst"
+}
+
+install_write_excludes() {
+	local dst="${1:-}" mnt="${2:-}"
+	[ -n "$dst" ] || die "install_write_excludes: no destination file given"
+	{
+		printf '%s\n' /boot /proc /sys /dev /run /mnt /media
+		for p in "$mnt" "${WORK_DIR:-}" "${BUILD_ROOT:-}"; do
+			[ -n "$p" ] && [ "$p" != "/" ] && printf '%s\n' "$p"
+		done
+		printf '%s\n' "$HAYATO_REGEN_EXCLUDES" | sed '/^$/d;s|^|/|'
+	} >"$dst"
+}
+
 # Sudo policy (core/AGENTS.md "Sudo and default-password policy"): passwordless
 # sudo exists only on the live image, as this one drop-in that rootfs-setup.sh
 # writes. An installer removes it from the target and gives the user a password.
