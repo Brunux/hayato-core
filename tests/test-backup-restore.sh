@@ -80,6 +80,38 @@ PY
 ALT="$(od -An -tu8 -j 544 -N 8 "$FAKE_GPT" | tr -d ' ')"
 assert_eq "131072" "$((ALT + 1))" "AlternateLBA fallback recovers disk sector count"
 
+# --- 1b. Opt-in GPG encryption contract (B-core-5 / A-024) ------------------
+grep -q 'BACKUP_ENCRYPT=gpg' "$ROOT/scripts/backup-system.sh"
+assert_eq 0 "$?" "backup-system.sh supports BACKUP_ENCRYPT=gpg"
+grep -q 'rootfs\.tar\.gz\.gpg' "$ROOT/scripts/restore-system.sh"
+assert_eq 0 "$?" "restore-system.sh auto-detects .tar.gz.gpg backups"
+
+if command -v gpg >/dev/null 2>&1; then
+	_gpg_dir="$TMP/gpg-roundtrip"
+	_gpg_out="$TMP/gpg-restored"
+	_gnupg_home="$TMP/gnupg"
+	mkdir -p "$_gpg_dir" "$_gpg_out" "$_gnupg_home"
+	chmod 700 "$_gnupg_home"
+	_pass="$TMP/pass.txt"
+	printf 'test-passphrase-123\n' >"$_pass"
+	chmod 0600 "$_pass"
+	tar -czf - -C "$SRC" . | \
+		GNUPGHOME="$_gnupg_home" gpg --symmetric --cipher-algo AES256 --batch --yes \
+			--pinentry-mode loopback --passphrase-file "$_pass" \
+			-o "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null
+	assert_eq 0 "$?" "gpg encrypts backup archive with AES256"
+	! gzip -t "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null
+	assert_eq 0 "$?" "encrypted archive is not readable as raw gzip"
+	GNUPGHOME="$_gnupg_home" gpg --decrypt --batch --pinentry-mode loopback \
+		--passphrase-file "$_pass" "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null | \
+		tar -xzf - -C "$_gpg_out"
+	assert_eq 0 "$?" "gpg decrypts backup archive into tar"
+	cmp -s "$SRC/etc/fstab" "$_gpg_out/etc/fstab"
+	assert_eq 0 "$?" "decrypted archive restores files intact"
+else
+	printf '  skip gpg encrypted archive round-trip (gpg not installed)\n'
+fi
+
 # --- 2. Real loop-device restore-system.sh round-trip (root/CI only) -------
 if [ "$(id -u)" -ne 0 ]; then
 	printf '  skip loop-device restore round-trip (requires root)\n'

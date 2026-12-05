@@ -85,6 +85,49 @@ log "  excluded        :$(printf '%s\n' "$HAYATO_REGEN_EXCLUDES" | sed '/^$/d;s|
 COMPRESS="gzip"
 command -v pigz >/dev/null && COMPRESS="pigz"
 
+# Opt-in symmetric encryption (B-core-5 / A-024): BACKUP_ENCRYPT=gpg wraps each
+# archive with AES-256 symmetric GPG using a passphrase asked once on /dev/tty
+# (or read from BACKUP_PASSPHRASE_FILE for automated runs, never passed on argv).
+BACKUP_ENCRYPT="${BACKUP_ENCRYPT:-none}"
+_pass_tmp=""
+_pass_file=""
+_backup_cleanup() {
+	[ -z "$_pass_tmp" ] || rm -f "$_pass_tmp"
+}
+trap _backup_cleanup EXIT
+
+case "$BACKUP_ENCRYPT" in
+none | "") BACKUP_ENCRYPT="none" ;;
+gpg)
+	command -v gpg >/dev/null 2>&1 || die "BACKUP_ENCRYPT=gpg requires gpg"
+	if [ -n "${BACKUP_PASSPHRASE_FILE:-}" ]; then
+		[ -r "$BACKUP_PASSPHRASE_FILE" ] ||
+			die "BACKUP_PASSPHRASE_FILE is not readable: $BACKUP_PASSPHRASE_FILE"
+		_pass_file="$BACKUP_PASSPHRASE_FILE"
+	else
+		[ -r /dev/tty ] ||
+			die "BACKUP_ENCRYPT=gpg needs a terminal to prompt for a passphrase (or set BACKUP_PASSPHRASE_FILE)"
+		printf 'Backup encryption passphrase: ' >/dev/tty
+		IFS= read -r -s _p1 </dev/tty
+		printf '\n' >/dev/tty
+		printf 'Confirm passphrase: ' >/dev/tty
+		IFS= read -r -s _p2 </dev/tty
+		printf '\n' >/dev/tty
+		[ -n "$_p1" ] || die "backup passphrase cannot be empty"
+		[ "$_p1" = "$_p2" ] || die "passphrases do not match"
+		_pass_tmp="$(mktemp "$WORK_DIR/backup-pass.XXXXXX")"
+		chmod 0600 "$_pass_tmp"
+		printf '%s\n' "$_p1" >"$_pass_tmp"
+		unset _p1 _p2
+		_pass_file="$_pass_tmp"
+	fi
+	log "  encryption      : gpg (AES-256 symmetric)"
+	;;
+*)
+	die "unsupported BACKUP_ENCRYPT='$BACKUP_ENCRYPT' (use 'none' or 'gpg')"
+	;;
+esac
+
 EXCLFILE="$WORK_DIR/backup-excludes.txt"
 write_regen_excludes "$EXCLFILE" ./
 [ -z "${BACKUP_EXCLUDES:-}" ] || printf '%s\n' "$BACKUP_EXCLUDES" >>"$EXCLFILE"
@@ -93,13 +136,29 @@ write_regen_excludes "$EXCLFILE" ./
 # failure. Anything worse (unreadable file, I/O error) does stop the backup.
 archive() {
 	_name="$1" _dir="$2"
-	log "Archiving $_dir -> $_name (this is the slow part)"
-	set +e
-	tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
-		--exclude-from="$EXCLFILE" --warning=no-file-changed \
-		-cpf - -C "$_dir" . | "$COMPRESS" >"$DEST/$_name"
-	_rc="${PIPESTATUS[0]}"
-	set -e
+	if [ "$BACKUP_ENCRYPT" = "gpg" ]; then
+		_out="$DEST/${_name}.gpg"
+		log "Archiving + encrypting $_dir -> ${_name}.gpg (this is the slow part)"
+		set +e
+		tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
+			--exclude-from="$EXCLFILE" --warning=no-file-changed \
+			-cpf - -C "$_dir" . | "$COMPRESS" | \
+			gpg --symmetric --cipher-algo AES256 --batch --yes \
+				--pinentry-mode loopback --passphrase-file "$_pass_file" \
+				-o "$_out"
+		_rc="${PIPESTATUS[0]}"
+		_gpg_rc="${PIPESTATUS[2]}"
+		set -e
+		[ "$_gpg_rc" -eq 0 ] || die "gpg encryption failed on $_dir (exit $_gpg_rc)"
+	else
+		log "Archiving $_dir -> $_name (this is the slow part)"
+		set +e
+		tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
+			--exclude-from="$EXCLFILE" --warning=no-file-changed \
+			-cpf - -C "$_dir" . | "$COMPRESS" >"$DEST/$_name"
+		_rc="${PIPESTATUS[0]}"
+		set -e
+	fi
 	case "$_rc" in
 	0) : ;;
 	1) warn "$_name: a file changed while it was being read (normal on a live system)" ;;
@@ -223,7 +282,9 @@ log "Checksums"
 (
 	cd "$DEST"
 	for f in "$HOST-kernel-partition.img" "$HOST-gpt-primary.img" "$HOST-gpt-backup.img" \
-		"$HOST-gpt.bin" "$HOST-boot.tar.gz" "$HOST-efi.tar.gz" "$HOST-rootfs.tar.gz"; do
+		"$HOST-gpt.bin" "$HOST-boot.tar.gz" "$HOST-boot.tar.gz.gpg" \
+		"$HOST-efi.tar.gz" "$HOST-efi.tar.gz.gpg" \
+		"$HOST-rootfs.tar.gz" "$HOST-rootfs.tar.gz.gpg"; do
 		if [ -f "$f" ]; then
 			sha256sum "$f"
 		fi

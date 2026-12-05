@@ -194,3 +194,11 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
   boot journal count (`tests/test-check-system.sh`).
 - `.github/workflows/core.yml` and `./build.sh validate` run it; add a case there when a helper in
   those files gains a branch that a boot, image or Wi-Fi failure could hit.
+
+## Encrypted Backups (`BACKUP_ENCRYPT=gpg`)
+- `backup-system.sh` defaults to unencrypted `.tar.gz` archives (`BACKUP_ENCRYPT=none`) and supports
+  opt-in `BACKUP_ENCRYPT=gpg` (AES-256 symmetric GPG). The passphrase is read once from `/dev/tty`
+  or `BACKUP_PASSPHRASE_FILE` into a `0600` trap-cleaned temp file — never passed on `argv`.
+- `restore-system.sh` auto-detects `*-rootfs.tar.gz.gpg`, verifies `SHA256SUMS` before decrypting,
+  and streams decryption directly into `tar` for both extraction and `DEEP=yes` verification
+  (`tests/test-backup-restore.sh`).
