@@ -123,8 +123,13 @@ rm -f "$MNT"/etc/ssh/ssh_host_*
 drop_live_sudoers "$MNT"
 printf '%s:%s\n' "$INSTALL_USER" "$INSTALL_PASSWORD" | chroot "$MNT" chpasswd ||
 	die "could not set $INSTALL_USER's password on $MNT"
-# The user now has a password of their own: the live marker must not follow.
+# The user now has a password of their own: the live marker must not follow,
+# and /etc/hayato/installation marks the installed target (matching the Rust installer).
 rm -f "$MNT/etc/hayato/default-password"
+install -d -m 0755 "$MNT/etc/hayato"
+printf 'installed_by=install-emmc.sh\ninstalled_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+	>"$MNT/etc/hayato/installation"
+chmod 0644 "$MNT/etc/hayato/installation"
 unset INSTALL_PASSWORD
 
 # A rootfs that cannot be entered must never reach the kernel partition, or the
