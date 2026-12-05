@@ -49,9 +49,12 @@ set -euo pipefail
 # One EXIT trap for every error path: the fstab scratch file, and the target's
 # mounts once they exist, so a failed unpack never leaves the eMMC mounted.
 _ftmp=""
+_pass_tmp=""
+_pass_file=""
 MNT=""
 _restore_cleanup() {
 	[ -z "$_ftmp" ] || rm -f "$_ftmp"
+	[ -z "$_pass_tmp" ] || rm -f "$_pass_tmp"
 	if [ -n "$MNT" ]; then
 		umount "$MNT/boot/efi" 2>/dev/null || true
 		disk_layout_umount "$MNT" >/dev/null 2>&1 || true
@@ -76,21 +79,69 @@ for _f in "$BACKUP"/*-kernel-partition.img; do
 	break
 done
 ROOTFS_TAR=""
-for _f in "$BACKUP"/*-rootfs.tar.gz; do
+ENCRYPTED=no
+for _f in "$BACKUP"/*-rootfs.tar.gz "$BACKUP"/*-rootfs.tar.gz.gpg; do
 	[ -f "$_f" ] || continue
 	ROOTFS_TAR="$_f"
+	case "$_f" in *.gpg) ENCRYPTED=yes ;; esac
 	break
 done
 [ -n "$ROOTFS_TAR" ] ||
-	die "no *-rootfs.tar.gz in $BACKUP; is that a backup-system.sh backup?"
+	die "no *-rootfs.tar.gz (or .tar.gz.gpg) in $BACKUP; is that a backup-system.sh backup?"
 HOST="${ROOTFS_TAR##*/}"
+HOST="${HOST%.gpg}"
 HOST="${HOST%-rootfs.tar.gz}"
 
-BOOT_TAR="$BACKUP/$HOST-boot.tar.gz"
-EFI_TAR="$BACKUP/$HOST-efi.tar.gz"
+_ext=""
+[ "$ENCRYPTED" = "yes" ] && _ext=".gpg"
+BOOT_TAR="$BACKUP/$HOST-boot.tar.gz$_ext"
+EFI_TAR="$BACKUP/$HOST-efi.tar.gz$_ext"
 GPT_PRIMARY="$BACKUP/$HOST-gpt-primary.img"
 GPT_BACKUP="$BACKUP/$HOST-gpt-backup.img"
 PARTITIONS_TXT="$BACKUP/$HOST-partitions.txt"
+
+if [ "$ENCRYPTED" = "yes" ]; then
+	command -v gpg >/dev/null 2>&1 || die "encrypted backup requires gpg"
+	if [ -n "${BACKUP_PASSPHRASE_FILE:-}" ]; then
+		[ -r "$BACKUP_PASSPHRASE_FILE" ] ||
+			die "BACKUP_PASSPHRASE_FILE is not readable: $BACKUP_PASSPHRASE_FILE"
+		_pass_file="$BACKUP_PASSPHRASE_FILE"
+	else
+		[ -r /dev/tty ] ||
+			die "encrypted backup needs a terminal to prompt for the passphrase (or set BACKUP_PASSPHRASE_FILE)"
+		printf 'Backup decryption passphrase: ' >/dev/tty
+		IFS= read -r -s _p1 </dev/tty
+		printf '\n' >/dev/tty
+		[ -n "$_p1" ] || die "passphrase cannot be empty"
+		_pass_tmp="$(mktemp "$WORK_DIR/restore-pass.XXXXXX")"
+		chmod 0600 "$_pass_tmp"
+		printf '%s\n' "$_p1" >"$_pass_tmp"
+		unset _p1
+		_pass_file="$_pass_tmp"
+	fi
+fi
+
+extract_archive() {
+	_arc="$1" _dest="$2"
+	shift 2
+	if [ "$ENCRYPTED" = "yes" ]; then
+		gpg --decrypt --batch --pinentry-mode loopback --passphrase-file "$_pass_file" "$_arc" |
+			tar -xzpf - -C "$_dest" "$@"
+	else
+		tar -xpf "$_arc" -C "$_dest" "$@"
+	fi
+}
+
+diff_archive() {
+	_arc="$1" _dest="$2"
+	shift 2
+	if [ "$ENCRYPTED" = "yes" ]; then
+		gpg --decrypt --batch --pinentry-mode loopback --passphrase-file "$_pass_file" "$_arc" |
+			tar -dzpf - -C "$_dest" "$@"
+	else
+		tar -dpf "$_arc" -C "$_dest" "$@"
+	fi
+}
 
 for _f in "$ROOTFS_TAR" "$BOOT_TAR" "$GPT_PRIMARY" "$GPT_BACKUP"; do
 	[ -f "$_f" ] || die "missing from the backup: $_f"
@@ -264,25 +315,25 @@ mkdir -p "$MNT"
 mount "$ROOT_PART" "$MNT"
 
 log "Unpacking the root filesystem (this is the slow part)"
-tar -xpf "$ROOTFS_TAR" -C "$MNT" --numeric-owner --acls --xattrs \
+extract_archive "$ROOTFS_TAR" "$MNT" --numeric-owner --acls --xattrs \
 	--xattrs-include='*' --warning=no-unknown-keyword
 sync
 
 mkdir -p "$MNT/boot"
 if [ "$BOOT_MP" = "/boot/efi" ]; then
 	log "Unpacking /boot"
-	tar -xpf "$BOOT_TAR" -C "$MNT/boot" --numeric-owner --acls --xattrs \
+	extract_archive "$BOOT_TAR" "$MNT/boot" --numeric-owner --acls --xattrs \
 		--xattrs-include='*' --warning=no-unknown-keyword
 	mkdir -p "$MNT/boot/efi"
 	mount "$BOOT_PART" "$MNT/boot/efi"
 	if [ -f "$EFI_TAR" ]; then
 		log "Unpacking /boot/efi"
-		tar -xpf "$EFI_TAR" -C "$MNT/boot/efi" --no-same-owner --warning=no-unknown-keyword
+		extract_archive "$EFI_TAR" "$MNT/boot/efi" --no-same-owner --warning=no-unknown-keyword
 	fi
 else
 	mount "$BOOT_PART" "$MNT/boot"
 	log "Unpacking /boot"
-	tar -xpf "$BOOT_TAR" -C "$MNT/boot" --numeric-owner --acls --xattrs \
+	extract_archive "$BOOT_TAR" "$MNT/boot" --numeric-owner --acls --xattrs \
 		--xattrs-include='*' --warning=no-unknown-keyword
 fi
 sync
@@ -319,7 +370,7 @@ if [ "${DEEP:-}" = "yes" ]; then
 		# No pipeline: with pipefail a `head` closing the pipe early is what the
 		# caller would see, not tar's status (the pitfall documented in AGENTS.md).
 		set +e
-		_out="$(tar -dpf "$_tar" -C "$_dir" --numeric-owner --acls --xattrs \
+		_out="$(diff_archive "$_tar" "$_dir" --numeric-owner --acls --xattrs \
 			--xattrs-include='*' --warning=no-unknown-keyword 2>&1)"
 		_rc="$?"
 		set -e

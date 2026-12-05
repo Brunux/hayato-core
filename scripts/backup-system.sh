@@ -58,29 +58,14 @@ ROOT_SRC="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
 [ "$DEST_SRC" != "$ROOT_SRC" ] ||
 	die "refusing to write the backup onto the filesystem it is backing up ($DEST is on $ROOT_SRC)"
 
-# Regenerable or per-user state. Anchored at the transfer root.
+# Regenerable or per-user state lives in HAYATO_REGEN_EXCLUDES (lib.sh) so
+# backup-system.sh and install-emmc.sh share one list.
 #
 # ~/.opencode is not in this list: the image ships OpenCode in that directory
 # (tools/opencode/), so excluding it would restore a system whose Agents menu has
 # no OpenCode. What that directory holds is the binary, not session state - the
 # sessions and sign-ins live in ~/.local/share/opencode, which a backup of the
 # user's own machine should carry.
-EXCLUDES='
-./home/*/.cache
-./home/*/.codex
-./home/*/Tools
-./home/*/go/pkg
-./home/*/.cargo/registry
-./home/*/.cargo/git
-./home/*/.local/share/Trash
-./home/*/.thumbnails
-./tmp/*
-./var/cache/*
-./var/tmp/*
-./var/log/journal
-./var/log/private/*
-./lost+found
-'
 
 HOST="$(hostname)"
 KERN_GUID="$(sed -n 's/.*kern_guid=\([^ ]*\).*/\1/p' /proc/cmdline)"
@@ -92,7 +77,7 @@ ROOT_UUID="$(blkid -s UUID -o value "$ROOT_SRC" 2>/dev/null || true)"
 log "Backup of $HOST -> $DEST ($DEST_SRC)"
 log "  kernel partition: ${KPART_PART:-not found (no kern_guid in /proc/cmdline)}"
 log "  root device     : $ROOT_SRC (UUID ${ROOT_UUID:-?}, disk ${ROOT_BLK:-?})"
-log "  excluded        :$(printf '%s\n' "$EXCLUDES" | sed '/^$/d;s|^\./| |' | tr -d '\n')"
+log "  excluded        :$(printf '%s\n' "$HAYATO_REGEN_EXCLUDES" | sed '/^$/d;s|^| |' | tr -d '\n')"
 [ -z "${BACKUP_EXCLUDES:-}" ] || log "  plus BACKUP_EXCLUDES: $BACKUP_EXCLUDES"
 
 # gzip is what macOS' own tar reads without extra tools, which is the point of the
@@ -100,21 +85,80 @@ log "  excluded        :$(printf '%s\n' "$EXCLUDES" | sed '/^$/d;s|^\./| |' | tr
 COMPRESS="gzip"
 command -v pigz >/dev/null && COMPRESS="pigz"
 
+# Opt-in symmetric encryption (B-core-5 / A-024): BACKUP_ENCRYPT=gpg wraps each
+# archive with AES-256 symmetric GPG using a passphrase asked once on /dev/tty
+# (or read from BACKUP_PASSPHRASE_FILE for automated runs, never passed on argv).
+BACKUP_ENCRYPT="${BACKUP_ENCRYPT:-none}"
+_pass_tmp=""
+_pass_file=""
+_backup_cleanup() {
+	[ -z "$_pass_tmp" ] || rm -f "$_pass_tmp"
+}
+trap _backup_cleanup EXIT
+
+case "$BACKUP_ENCRYPT" in
+none | "") BACKUP_ENCRYPT="none" ;;
+gpg)
+	command -v gpg >/dev/null 2>&1 || die "BACKUP_ENCRYPT=gpg requires gpg"
+	if [ -n "${BACKUP_PASSPHRASE_FILE:-}" ]; then
+		[ -r "$BACKUP_PASSPHRASE_FILE" ] ||
+			die "BACKUP_PASSPHRASE_FILE is not readable: $BACKUP_PASSPHRASE_FILE"
+		_pass_file="$BACKUP_PASSPHRASE_FILE"
+	else
+		[ -r /dev/tty ] ||
+			die "BACKUP_ENCRYPT=gpg needs a terminal to prompt for a passphrase (or set BACKUP_PASSPHRASE_FILE)"
+		printf 'Backup encryption passphrase: ' >/dev/tty
+		IFS= read -r -s _p1 </dev/tty
+		printf '\n' >/dev/tty
+		printf 'Confirm passphrase: ' >/dev/tty
+		IFS= read -r -s _p2 </dev/tty
+		printf '\n' >/dev/tty
+		[ -n "$_p1" ] || die "backup passphrase cannot be empty"
+		[ "$_p1" = "$_p2" ] || die "passphrases do not match"
+		_pass_tmp="$(mktemp "$WORK_DIR/backup-pass.XXXXXX")"
+		chmod 0600 "$_pass_tmp"
+		printf '%s\n' "$_p1" >"$_pass_tmp"
+		unset _p1 _p2
+		_pass_file="$_pass_tmp"
+	fi
+	log "  encryption      : gpg (AES-256 symmetric)"
+	;;
+*)
+	die "unsupported BACKUP_ENCRYPT='$BACKUP_ENCRYPT' (use 'none' or 'gpg')"
+	;;
+esac
+
 EXCLFILE="$WORK_DIR/backup-excludes.txt"
-printf '%s\n' "$EXCLUDES" >"$EXCLFILE"
+write_regen_excludes "$EXCLFILE" ./
 [ -z "${BACKUP_EXCLUDES:-}" ] || printf '%s\n' "$BACKUP_EXCLUDES" >>"$EXCLFILE"
 
 # A live filesystem changes while tar reads it: that is a warning (exit 1), not a
 # failure. Anything worse (unreadable file, I/O error) does stop the backup.
 archive() {
 	_name="$1" _dir="$2"
-	log "Archiving $_dir -> $_name (this is the slow part)"
-	set +e
-	tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
-		--exclude-from="$EXCLFILE" --warning=no-file-changed \
-		-cpf - -C "$_dir" . | "$COMPRESS" >"$DEST/$_name"
-	_rc="${PIPESTATUS[0]}"
-	set -e
+	if [ "$BACKUP_ENCRYPT" = "gpg" ]; then
+		_out="$DEST/${_name}.gpg"
+		log "Archiving + encrypting $_dir -> ${_name}.gpg (this is the slow part)"
+		set +e
+		tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
+			--exclude-from="$EXCLFILE" --warning=no-file-changed \
+			-cpf - -C "$_dir" . | "$COMPRESS" | \
+			gpg --symmetric --cipher-algo AES256 --batch --yes \
+				--pinentry-mode loopback --passphrase-file "$_pass_file" \
+				-o "$_out"
+		_rc="${PIPESTATUS[0]}"
+		_gpg_rc="${PIPESTATUS[2]}"
+		set -e
+		[ "$_gpg_rc" -eq 0 ] || die "gpg encryption failed on $_dir (exit $_gpg_rc)"
+	else
+		log "Archiving $_dir -> $_name (this is the slow part)"
+		set +e
+		tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
+			--exclude-from="$EXCLFILE" --warning=no-file-changed \
+			-cpf - -C "$_dir" . | "$COMPRESS" >"$DEST/$_name"
+		_rc="${PIPESTATUS[0]}"
+		set -e
+	fi
 	case "$_rc" in
 	0) : ;;
 	1) warn "$_name: a file changed while it was being read (normal on a live system)" ;;
@@ -238,7 +282,9 @@ log "Checksums"
 (
 	cd "$DEST"
 	for f in "$HOST-kernel-partition.img" "$HOST-gpt-primary.img" "$HOST-gpt-backup.img" \
-		"$HOST-gpt.bin" "$HOST-boot.tar.gz" "$HOST-efi.tar.gz" "$HOST-rootfs.tar.gz"; do
+		"$HOST-gpt.bin" "$HOST-boot.tar.gz" "$HOST-boot.tar.gz.gpg" \
+		"$HOST-efi.tar.gz" "$HOST-efi.tar.gz.gpg" \
+		"$HOST-rootfs.tar.gz" "$HOST-rootfs.tar.gz.gpg"; do
 		if [ -f "$f" ]; then
 			sha256sum "$f"
 		fi

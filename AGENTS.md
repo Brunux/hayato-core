@@ -180,8 +180,25 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
   and wrong-key cases must fail). Block devices, `cgpt`/`parted`,
   `install -o root` and `need_root` are shimmed, so the suite runs unprivileged.
 - `tests/test-boot.sh` is the boot witness: the backend contract, `boot_newest_kernel`, a repeated
-  uefi sync keeping the previous kernel, the `zz-hayato-boot` hook (`-k all` ordering, stamp,
+  uefi sync keeping the previous kernel, fake-layout `boot_layout_create`/`mount`/`umount`/`fstab`
+  runs for `uefi` and `extlinux`, the `zz-hayato-boot` hook (`-k all` ordering, stamp,
   failure exits 0), `lib-disk.sh` rails and the verified kpart write. Each boot backend keeps a
   `boot_install` witness there.
+- `tests/test-backup-restore.sh` covers `backup-system.sh` -> `restore-system.sh` round-trip
+  verification (`SHA256SUMS`, `fstab` UUIDs, AlternateLBA sector count, `tar -d`), and runs an
+  end-to-end loop-device restore in CI as root.
+- `install-emmc.sh` reuses `HAYATO_REGEN_EXCLUDES` from `lib.sh`, excludes `$BUILD_ROOT`, and syncs
+  `/` (`--one-file-system --exclude=/boot`) and `/boot/` (`--one-file-system --exclude=/efi`) in
+  two passes.
+- `check-system.sh` whitelists WirePlumber's lazy-UPower `NameHasNoOwner` error line in the
+  boot journal count (`tests/test-check-system.sh`).
 - `.github/workflows/core.yml` and `./build.sh validate` run it; add a case there when a helper in
   those files gains a branch that a boot, image or Wi-Fi failure could hit.
+
+## Encrypted Backups (`BACKUP_ENCRYPT=gpg`)
+- `backup-system.sh` defaults to unencrypted `.tar.gz` archives (`BACKUP_ENCRYPT=none`) and supports
+  opt-in `BACKUP_ENCRYPT=gpg` (AES-256 symmetric GPG). The passphrase is read once from `/dev/tty`
+  or `BACKUP_PASSPHRASE_FILE` into a `0600` trap-cleaned temp file — never passed on `argv`.
+- `restore-system.sh` auto-detects `*-rootfs.tar.gz.gpg`, verifies `SHA256SUMS` before decrypting,
+  and streams decryption directly into `tar` for both extraction and `DEEP=yes` verification
+  (`tests/test-backup-restore.sh`).

@@ -65,12 +65,18 @@ leaving the write half done; stop it for the run and start it again afterwards:
 	fi
 }
 
+# Overridable in tests so fake-layout runs can validate _ensure_part_node
+# without real block devices.
+_is_block_dev() {
+	[ -b "$1" ]
+}
+
 # Ensure a partition device node exists in /dev even inside a container where
 # udevd does not populate /dev/loop0pN automatically after partx -a.
 _ensure_part_node() {
 	local _disk="$1" _partn="$2" _part="" _sys="" _devnum="" _kname=""
 	_part="$(lsblk -nro PATH,PARTN "$_disk" 2>/dev/null | awk -v n="$_partn" '$2 == n { print $1; exit }')"
-	if [ -n "$_part" ] && [ -b "$_part" ]; then
+	if [ -n "$_part" ] && _is_block_dev "$_part"; then
 		printf '%s\n' "$_part"
 		return 0
 	fi
@@ -82,10 +88,10 @@ _ensure_part_node() {
 			*[0-9]) _part="${_disk}p${_partn}" ;;
 			*) _part="${_disk}${_partn}" ;;
 			esac
-			if [ ! -b "$_part" ] && [ -n "${_devnum%:*}" ] && [ -n "${_devnum#*:}" ]; then
+			if ! _is_block_dev "$_part" && [ -n "${_devnum%:*}" ] && [ -n "${_devnum#*:}" ]; then
 				mknod -m 0660 "$_part" b "${_devnum%:*}" "${_devnum#*:}" 2>/dev/null || true
 			fi
-			if [ -b "$_part" ]; then
+			if _is_block_dev "$_part"; then
 				printf '%s\n' "$_part"
 				return 0
 			fi
