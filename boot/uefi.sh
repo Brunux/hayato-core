@@ -7,7 +7,7 @@
 # shellcheck disable=SC1091
 . "${CORE_SCRIPTS_DIR:-$CORE_DIR/scripts}/lib-disk.sh"
 
-UEFI_ESP_MIB="${deviceinfo_boot_size_mib:-256}"
+UEFI_ESP_MIB="${deviceinfo_boot_size_mib:-512}"
 
 _uefi_wait_parts() {
 	local disk="$1"
@@ -126,7 +126,7 @@ boot_install() {
 	cp "$vmlinuz" "$esp/hayato/vmlinuz-$rel"
 	cp "$initrd" "$esp/hayato/initrd.img-$rel"
 
-	# Prune stale kernel/initrd pairs from the 256 MiB ESP, keeping only the
+	# Prune stale kernel/initrd pairs from the ESP, keeping only the
 	# files the two entries reference.
 	local old_f old_rel
 	for old_f in "$esp/hayato"/vmlinuz-* "$esp/hayato"/initrd.img-*; do
