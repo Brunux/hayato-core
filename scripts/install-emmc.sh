@@ -127,7 +127,8 @@ printf '%s:%s\n' "$INSTALL_USER" "$INSTALL_PASSWORD" | chroot "$MNT" chpasswd ||
 # and /etc/hayato/installation marks the installed target (matching the Rust installer).
 rm -f "$MNT/etc/hayato/default-password"
 install -d -m 0755 "$MNT/etc/hayato"
-printf 'installed_by=install-emmc.sh\ninstalled_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+printf '{"installed_by":"install-emmc.sh","installed_at_epoch":%s,"installed_at":"%s"}\n' \
+	"$(date -u +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 	>"$MNT/etc/hayato/installation"
 chmod 0644 "$MNT/etc/hayato/installation"
 unset INSTALL_PASSWORD

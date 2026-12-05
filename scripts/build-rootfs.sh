@@ -16,7 +16,7 @@ require_desktop
 [ -d "$UI_DIR" ] || die "unknown UI '$UI' (see $UIS_DIR)"
 TARGET_HOSTNAME="${TARGET_HOSTNAME:-hayato}"
 USERNAME="${HAYATO_USER:-${USERNAME:-brunux}}"
-USERPASS="${USERPASS:-debian}"
+USERPASS="${USERPASS-}"
 # The one source of the version the image reports: /etc/os-release's
 # PRETTY_NAME and VERSION_ID come from this file, so a build cannot say 0.2
 # while the tag says v0.3.0.

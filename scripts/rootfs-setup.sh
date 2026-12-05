@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 : "${HOSTNAME:=hayato}"
 : "${USERNAME:=brunux}"
-: "${USERPASS:=debian}"
+USERPASS="${USERPASS-}"
 : "${DEBIAN_SUITE:=forky}"
 : "${DEBIAN_MIRROR:=http://deb.debian.org/debian}"
 : "${DEBIAN_COMPONENTS:=main contrib non-free non-free-firmware}"
@@ -159,15 +159,19 @@ if ! id "$USERNAME" >/dev/null 2>&1; then
 	# else. The group ships with base-passwd (gid 46); without the membership
 	# the rule matches nobody and a plugged stick stays unmounted.
 	useradd -m -s /bin/bash -G sudo,video,audio,input,render,netdev,plugdev "$USERNAME"
-	echo "$USERNAME:$USERPASS" | chpasswd
+	if [ -z "$USERPASS" ]; then
+		passwd -d "$USERNAME"
+	else
+		echo "$USERNAME:$USERPASS" | chpasswd
+	fi
 fi
 # Marker contract (core/AGENTS.md "Sudo and default-password policy"): this
-# file means "the account still has the live default password". Settings reads
-# it to warn before enabling SSH, deletes it after a successful password change,
-# and no installer copies it to a target.
-if [ "$USERPASS" = debian ]; then
+# file means "the account still has the live empty/default password". Settings
+# reads it to warn before enabling SSH, deletes it after a successful password
+# change, and no installer copies it to a target.
+if [ -z "$USERPASS" ] || [ "$USERPASS" = debian ]; then
 	install -d -m 0755 /etc/hayato
-	printf '# %s still has the live default password; removed when it changes.\n' "$USERNAME" \
+	printf '# %s still has the live passwordless/default login; removed when changed.\n' "$USERNAME" \
 		>/etc/hayato/default-password
 	chown root:root /etc/hayato/default-password
 	chmod 0644 /etc/hayato/default-password
