@@ -32,8 +32,8 @@ mkdir -p "$FSTAB_MNT/etc"
 ROOT_UUID="1111-2222"
 BOOT_UUID="3333-4444"
 disk_layout_fstab "$FSTAB_MNT"
-expected="UUID=1111-2222	/	ext4	defaults	0 1
-UUID=3333-4444	/boot	ext2	nodev,nosuid,noexec	0 2"
+expected="UUID=1111-2222	/	ext4	defaults,noatime,commit=60	0 1
+UUID=3333-4444	/boot	ext2	nodev,nosuid,noexec,noatime	0 2"
 assert_eq "$expected" "$(cat "$FSTAB_MNT/etc/fstab")" \
 	"fstab mounts root and /boot by UUID with the right options"
 

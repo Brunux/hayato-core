@@ -39,7 +39,7 @@ log "1/3 Image"
 "$CORE_DIR/scripts/make-image.sh" "$IMG" "$IMAGE_SIZE_MIB"
 
 log "2/3 Compressing image"
-xz -T0 -6 -f "$IMG"
+xz -T0 --memlimit-compress=70% -6 -f "$IMG"
 
 log "3/3 Staging .deb packages"
 for _deb in \

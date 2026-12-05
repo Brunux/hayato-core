@@ -232,7 +232,7 @@ log "System tuning for this device (see docs/optimization.md)"
 install -d /etc/systemd
 cat >/etc/systemd/zram-generator.conf <<'EOF'
 [zram0]
-zram-size = ram / 2
+zram-size = min(ram / 2, 4096)
 compression-algorithm = lz4
 swap-priority = 100
 EOF
@@ -242,6 +242,25 @@ EOF
 # resume= still works when hibernation is configured).
 install -d /etc/initramfs-tools/conf.d
 printf 'RESUME=none\n' >/etc/initramfs-tools/conf.d/resume
+printf 'COMPRESS=lz4\n' >/etc/initramfs-tools/conf.d/hayato-compress
+
+# Bound journald RAM/disk footprint and batch flash flushes.
+install -d /etc/systemd/journald.conf.d
+cat >/etc/systemd/journald.conf.d/90-hayato.conf <<'EOF'
+[Journal]
+RuntimeMaxUse=16M
+SystemMaxUse=64M
+MaxRetentionSec=14day
+Compress=yes
+SyncIntervalSec=15m
+EOF
+
+# Cap /tmp tmpfs so temporary files cannot exhaust RAM on 4 GB devices.
+install -d /etc/systemd/system/tmp.mount.d
+cat >/etc/systemd/system/tmp.mount.d/90-size.conf <<'EOF'
+[Mount]
+Options=mode=1777,strictatime,nosuid,nodev,size=512M
+EOF
 
 # Memory and writeback policy for ARM64 flash + zram systems (4 GB RAM class).
 # vm.page-cluster = 0 prevents 8-page readahead cache pollution on zram swap.
@@ -249,7 +268,7 @@ printf 'RESUME=none\n' >/etc/initramfs-tools/conf.d/resume
 # vm.compaction_proactiveness = 0 disables background kcompactd CPU cycles.
 install -d /etc/sysctl.d
 cat >/etc/sysctl.d/90-zram-emmc.conf <<'EOF'
-vm.swappiness = 100
+vm.swappiness = 160
 vm.vfs_cache_pressure = 100
 vm.page-cluster = 0
 vm.watermark_boost_factor = 0
@@ -257,6 +276,7 @@ vm.watermark_scale_factor = 125
 vm.compaction_proactiveness = 0
 vm.dirty_bytes = 67108864
 vm.dirty_background_bytes = 16777216
+vm.dirty_writeback_centisecs = 1500
 EOF
 
 # MGLRU runtime tuning: protect active working sets from swap thrashing
@@ -265,11 +285,12 @@ cat >/etc/tmpfiles.d/mglru.conf <<'EOF'
 w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
 EOF
 
-# I/O scheduler: kyber for flash/NVMe storage (low latency under mixed load).
-# Matches whole non-rotational block devices only (not partitions like mmcblk0p1 or nvme0n1p1).
+# I/O scheduler: kyber for eMMC/SD/USB flash (low latency under mixed load),
+# none for NVMe (hardware multi-queue).
 install -d /etc/udev/rules.d
 cat >/etc/udev/rules.d/60-io-scheduler.rules <<'EOF'
-ACTION=="add|change", KERNEL=="mmcblk[0-9]|nvme[0-9]*n[0-9]*|sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="kyber"
+ACTION=="add|change", KERNEL=="mmcblk[0-9]*|sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="kyber"
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="none"
 EOF
 
 install -d /usr/local/sbin
@@ -327,7 +348,20 @@ systemctl enable systemd-oomd 2>/dev/null || true
 # openvpn.service only starts openvpn@<name> for /etc/openvpn/*.conf, of which
 # the image has none; NetworkManager's plugin runs openvpn itself. Not at boot.
 systemctl disable openvpn.service 2>/dev/null || true
+# Periodic flash discard; skip e2scrub background LVM/ext4 scans on flash devices.
+systemctl enable fstrim.timer 2>/dev/null || true
+systemctl disable e2scrub_reap.service e2scrub_all.timer 2>/dev/null || true
 systemctl set-default graphical.target 2>/dev/null || true
+
+# Defer heavy periodic maintenance jobs until on AC power.
+for _svc in apt-daily.service apt-daily-upgrade.service man-db.service; do
+	install -d "/etc/systemd/system/${_svc}.d"
+	cat >"/etc/systemd/system/${_svc}.d/90-ac-power.conf" <<'EOF'
+[Unit]
+ConditionACPower=true
+EOF
+done
+unset _svc
 
 log "Generating ssh host keys whenever they are missing"
 # Debian's sshd-keygen.service runs only when ConditionFirstBoot=yes, i.e. when
@@ -350,6 +384,7 @@ EOF
 # and do not block greetd/systemd-user-sessions.service on NetworkManager (~0.4s)
 # so the login greeter appears immediately while Wi-Fi and SSH start in parallel.
 systemctl mask systemd-binfmt.service 2>/dev/null || ln -sfn /dev/null /etc/systemd/system/systemd-binfmt.service
+systemctl mask NetworkManager-wait-online.service 2>/dev/null || ln -sfn /dev/null /etc/systemd/system/NetworkManager-wait-online.service
 # A drop-in cannot do this: "Dependencies (After=, etc.) cannot be reset to an
 # empty list" (systemd.unit(5)), so the old 90-no-network-wait.conf left
 # network.target in place. The unit is overridden whole: systemd's own, minus

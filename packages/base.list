@@ -10,6 +10,9 @@ initramfs-tools
 # zstd: initramfs-tools compresses the initramfs with zstd when the binary is
 # present, otherwise it falls back to gzip and warns.
 zstd
+# lz4: used by /etc/initramfs-tools/conf.d/hayato-compress (COMPRESS=lz4) for
+# fast initramfs decompression on ARM64 boot.
+lz4
 kmod
 # zram: swap in compressed RAM, which is the right first line on a 4 GB machine
 # (see docs/optimization.md). systemd-zram-generator, not zram-tools, because the
@@ -40,7 +43,6 @@ wpasupplicant
 # Regulatory database: without it cfg80211 logs
 # "failed to load regulatory.db" and the WiFi stays on the world domain.
 wireless-regdb
-iw
 openssh-server
 # openssh-client: the server does not depend on the client, and every install
 # uses --no-install-recommends, so without this line the image boots with sshd
@@ -55,6 +57,10 @@ parted
 # rsync: `hayato installer` (and fallback install-emmc.sh) copies the running
 # system to internal storage with it, so it must exist on the device.
 rsync
+# pigz: multi-core gzip used by backup-system.sh and restore-system.sh so
+# bare-metal backups and restores saturate all CPU cores while keeping standard
+# .tar.gz archives readable by macOS/Linux tar.
+pigz
 # gpgv: `hayato-apt upgrade-from-github` verifies the release InRelease with it
 # and refuses to install anything without it (hayato-core Depends on it).
 gpgv
