@@ -38,8 +38,9 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   alongside `<device>.img.xz` into `$OUTDIR` and records them in `SHA256SUMS`.
 - `hayato-core` declares `Depends` for the tools its scripts need (each one must also be in
   `packages/base.list`, because the image build installs it with `dpkg -i`), `Recommends` the
-  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl, resume, depthcharge-tools,
-  `hayato.sources`) in `DEBIAN/conffiles`; the `zz-hayato-boot` hooks are not conffiles.
+  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl, resume, `hayato-compress`,
+  journald, `tmp.mount`, depthcharge-tools, `hayato.sources`) in `DEBIAN/conffiles`; the
+  `zz-hayato-boot` hooks are not conffiles.
 - Signed upgrade chain: `hayato-apt upgrade-from-github` fails closed. It installs nothing unless
   `InRelease` verifies (`gpgv`, `gpg` fallback with `VALIDSIG`) against the shipped archive keyring,
   `Packages` matches the signed `Release` SHA256, and every `.deb` matches its signed `Packages`
@@ -108,13 +109,25 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
   in `hayato-desktop`); `scripts/install-emmc.sh` is kept intact in `/usr/libexec/hayato/` as a
   manual/debug fallback for Hayato, while `scripts/install-boot.sh` (`boot_update_running`) handles
   post-upgrade boot sync across `depthcharge`, `uefi`, and `extlinux`.
-- Boot-speed defaults: ChromeOS `depthcharge` boards (`google-asurada`, `google-kukui`) use fast
-  `lz4` FIT kernel compression (`deviceinfo_depthcharge_compression="lz4"` with `lz4` in board
-  `packages.list`); `rootfs-setup.sh` and `hayato-core` mask `systemd-binfmt.service` and drop
-  `network.target` from `systemd-user-sessions.service`'s `After=` list so `greetd` starts in
-  parallel with `NetworkManager` and `ssh`. A drop-in cannot reset a dependency list
-  (systemd.unit(5)), so both ship the whole unit at `/etc/systemd/system/systemd-user-sessions.service`
-  (keep the two copies identical); `check-core.sh` asserts the live `After=` list.
+- Multi-core compression & imaging: `packages/base.list` ships `pigz` and `lz4` so
+  `backup-system.sh` (`gpg -z 0` when encrypted to avoid single-threaded double-compression) and
+  `restore-system.sh` (`$DECOMPRESS` + `--occurrence=1` for fstab UUID peeks) saturate all CPU
+  cores; `make-image.sh` trims the mounted root (`fstrim`) before unmount and `make-release.sh`
+  uses `xz -T0 --memlimit-compress=70% -6`; fresh ext4 targets use `-m 1 -E lazy_itable_init=0,lazy_journal_init=0`,
+  mount with `noatime,commit=60`, populate with `rsync --inplace`, and generate `fstab` with
+  `defaults,noatime,commit=60` on `/` and `noatime` on `/boot` and `/boot/efi`.
+- Boot, RAM, I/O & power defaults (`rootfs-setup.sh` and `build-core-deb.sh`, kept strictly in
+  sync): initramfs uses `COMPRESS=lz4` (`/etc/initramfs-tools/conf.d/hayato-compress`); zram uses
+  `zram-size = min(ram / 2, 4096)` with `vm.swappiness = 160` and `vm.dirty_writeback_centisecs = 1500`;
+  journald is capped (`RuntimeMaxUse=16M`, `SystemMaxUse=64M`, `MaxRetentionSec=14day`,
+  `SyncIntervalSec=15m`) and `/tmp` tmpfs is capped at `512M`; udev sets `kyber` on eMMC/SD/USB
+  flash (`mmcblk[0-9]*|sd[a-z]`) and `none` on NVMe (`nvme[0-9]*n[0-9]*`); `fstrim.timer` is
+  enabled, `systemd-binfmt.service` and `NetworkManager-wait-online.service` are masked,
+  `e2scrub_reap.service` and `e2scrub_all.timer` are disabled, and `apt-daily.service`,
+  `apt-daily-upgrade.service`, and `man-db.service` carry `ConditionACPower=true` drop-ins.
+  `systemd-user-sessions.service` drops `network.target` from `After=` via a whole-unit override
+  (a drop-in cannot reset a dependency list, systemd.unit(5); keep both copies identical);
+  `check-core.sh` asserts the live `After=` list.
 - Debian's libpam reads `/etc/pam.d` only: `rootfs-setup.sh` and the `hayato-core` postinst copy
   every vendor-only service from `/usr/lib/pam.d` (`systemd-user`, `polkit-1`) and keep existing
   `/etc` files; `check-core.sh` warns on any service left in the vendor directory alone.

@@ -137,13 +137,13 @@ disk_layout_mount() {
 	"mkfs.$BOOT_FS" -F -q -L pmOS_boot "$BOOT_PART" >/dev/null
 	BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
 	log "Formatting $ROOT_PART (ext4, label pmOS_root)"
-	mkfs.ext4 -F -q -L pmOS_root "$ROOT_PART" >/dev/null
+	mkfs.ext4 -F -q -m 1 -E lazy_itable_init=0,lazy_journal_init=0 -L pmOS_root "$ROOT_PART" >/dev/null
 	ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
 	[ -n "$BOOT_UUID" ] && [ -n "$ROOT_UUID" ] || die "could not read partition UUIDs on $_disk"
 	log "Root UUID: $ROOT_UUID"
 
 	mkdir -p "$_mnt"
-	mount "$ROOT_PART" "$_mnt"
+	mount -o noatime,commit=60 "$ROOT_PART" "$_mnt"
 	mkdir -p "$_mnt/boot"
 	mount "$BOOT_PART" "$_mnt/boot"
 }
@@ -169,8 +169,8 @@ disk_layout_umount() {
 disk_layout_fstab() {
 	_mnt="$1"
 	cat >"$_mnt/etc/fstab" <<EOF
-UUID=$ROOT_UUID	/	ext4	defaults	0 1
-UUID=$BOOT_UUID	/boot	$BOOT_FS	nodev,nosuid,noexec	0 2
+UUID=$ROOT_UUID	/	ext4	defaults,noatime,commit=60	0 1
+UUID=$BOOT_UUID	/boot	$BOOT_FS	nodev,nosuid,noexec,noatime	0 2
 EOF
 }
 

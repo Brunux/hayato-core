@@ -56,12 +56,12 @@ boot_layout_mount() {
 	"mkfs.$BOOT_FS" -F -q -L hayato_boot "$BOOT_PART" >/dev/null
 	BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
 	log "Formatting $ROOT_PART (ext4, label hayato_root)"
-	mkfs.ext4 -F -q -L hayato_root "$ROOT_PART" >/dev/null
+	mkfs.ext4 -F -q -m 1 -E lazy_itable_init=0,lazy_journal_init=0 -L hayato_root "$ROOT_PART" >/dev/null
 	ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
 	[ -n "$BOOT_UUID" ] && [ -n "$ROOT_UUID" ] || die "could not read partition UUIDs on $disk"
 
 	mkdir -p "$mnt"
-	mount "$ROOT_PART" "$mnt"
+	mount -o noatime,commit=60 "$ROOT_PART" "$mnt"
 	mkdir -p "$mnt/boot"
 	mount "$BOOT_PART" "$mnt/boot"
 }
@@ -77,8 +77,8 @@ boot_layout_umount() {
 boot_write_fstab() {
 	local mnt="$1"
 	cat >"$mnt/etc/fstab" <<EOF
-UUID=$ROOT_UUID	/	ext4	defaults	0 1
-UUID=$BOOT_UUID	/boot	$BOOT_FS	nodev,nosuid,noexec	0 2
+UUID=$ROOT_UUID	/	ext4	defaults,noatime,commit=60	0 1
+UUID=$BOOT_UUID	/boot	$BOOT_FS	nodev,nosuid,noexec,noatime	0 2
 EOF
 }
 

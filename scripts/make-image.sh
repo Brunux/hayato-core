@@ -85,6 +85,8 @@ else
 	boot_install "$MNT" "$MNT" "$CMDLINE_EXTRA"
 	sync
 fi
+# Discard free blocks back to the sparse image file so xz compresses zeroes.
+fstrim "$MNT" 2>/dev/null || true
 # A failed umount (EBUSY) must not reach the byte scan or the release: the
 # filesystem would be published dirty (boot_layout_umount returns its status).
 boot_layout_umount "$MNT" || die "could not unmount $MNT; the image is still in use"

@@ -455,12 +455,12 @@ sync_rootfs_to_mount() {
 	[ -z "$_stale_mounts" ] ||
 		die "something is mounted under $src ($_stale_mounts); unmount it first"
 
-	local -a root_args=(-aHAX --delete --exclude=/boot)
+	local -a root_args=(-aHAX --inplace --delete --exclude=/boot)
 	[ -n "$excl_file" ] && root_args+=(--exclude-from="$excl_file")
 	rsync "${root_args[@]}" "$src"/ "$dst"/
 
 	mkdir -p "$dst/boot"
-	rsync -aHAX --delete --exclude=/efi "$src/boot"/ "$dst/boot"/
+	rsync -aHAX --inplace --delete --exclude=/efi "$src/boot"/ "$dst/boot"/
 }
 
 # Regenerable or per-user state omitted by both backup-system.sh (tar, `./`)

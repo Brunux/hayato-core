@@ -28,7 +28,12 @@ install -d -m 0755 \
 	"$PKG/etc/initramfs-tools/conf.d" \
 	"$PKG/etc/kernel/postinst.d" \
 	"$PKG/etc/initramfs/post-update.d" \
+	"$PKG/etc/systemd/journald.conf.d" \
 	"$PKG/etc/systemd/system/sshd-keygen.service.d" \
+	"$PKG/etc/systemd/system/tmp.mount.d" \
+	"$PKG/etc/systemd/system/apt-daily.service.d" \
+	"$PKG/etc/systemd/system/apt-daily-upgrade.service.d" \
+	"$PKG/etc/systemd/system/man-db.service.d" \
 	"$PKG/etc/sysctl.d" \
 	"$PKG/etc/tmpfiles.d" \
 	"$PKG/etc/udev/rules.d"
@@ -66,15 +71,30 @@ EOF
 
 cat >"$PKG/etc/systemd/zram-generator.conf" <<'EOF'
 [zram0]
-zram-size = ram / 2
+zram-size = min(ram / 2, 4096)
 compression-algorithm = lz4
 swap-priority = 100
 EOF
 
 printf 'RESUME=none\n' >"$PKG/etc/initramfs-tools/conf.d/resume"
+printf 'COMPRESS=lz4\n' >"$PKG/etc/initramfs-tools/conf.d/hayato-compress"
+
+cat >"$PKG/etc/systemd/journald.conf.d/90-hayato.conf" <<'EOF'
+[Journal]
+RuntimeMaxUse=16M
+SystemMaxUse=64M
+MaxRetentionSec=14day
+Compress=yes
+SyncIntervalSec=15m
+EOF
+
+cat >"$PKG/etc/systemd/system/tmp.mount.d/90-size.conf" <<'EOF'
+[Mount]
+Options=mode=1777,strictatime,nosuid,nodev,size=512M
+EOF
 
 cat >"$PKG/etc/sysctl.d/90-zram-emmc.conf" <<'EOF'
-vm.swappiness = 100
+vm.swappiness = 160
 vm.vfs_cache_pressure = 100
 vm.page-cluster = 0
 vm.watermark_boost_factor = 0
@@ -82,6 +102,7 @@ vm.watermark_scale_factor = 125
 vm.compaction_proactiveness = 0
 vm.dirty_bytes = 67108864
 vm.dirty_background_bytes = 16777216
+vm.dirty_writeback_centisecs = 1500
 EOF
 
 cat >"$PKG/etc/tmpfiles.d/mglru.conf" <<'EOF'
@@ -89,7 +110,8 @@ w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
 EOF
 
 cat >"$PKG/etc/udev/rules.d/60-io-scheduler.rules" <<'EOF'
-ACTION=="add|change", KERNEL=="mmcblk[0-9]|nvme[0-9]*n[0-9]*|sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="kyber"
+ACTION=="add|change", KERNEL=="mmcblk[0-9]*|sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="kyber"
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="none"
 EOF
 
 cat >"$PKG/etc/systemd/system/sshd-keygen.service.d/90-run-when-keys-are-missing.conf" <<'EOF'
@@ -97,6 +119,13 @@ cat >"$PKG/etc/systemd/system/sshd-keygen.service.d/90-run-when-keys-are-missing
 ConditionFirstBoot=
 ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
 EOF
+
+for _svc in apt-daily.service apt-daily-upgrade.service man-db.service; do
+	cat >"$PKG/etc/systemd/system/${_svc}.d/90-ac-power.conf" <<'EOF'
+[Unit]
+ConditionACPower=true
+EOF
+done
 
 # A drop-in cannot reset After= (systemd.unit(5)), so the unit is overridden
 # whole: systemd's own without network.target (same text as rootfs-setup.sh).
@@ -116,6 +145,7 @@ ExecStop=/usr/lib/systemd/systemd-user-sessions stop
 EOF
 
 ln -sfn /dev/null "$PKG/etc/systemd/system/systemd-binfmt.service"
+ln -sfn /dev/null "$PKG/etc/systemd/system/NetworkManager-wait-online.service"
 
 # One source for the hook (scripts/zz-hayato-boot), shared with rootfs-setup.sh.
 install -m 0755 "$CORE_DIR/scripts/zz-hayato-boot" "$PKG/etc/kernel/postinst.d/zz-hayato-boot"
@@ -147,8 +177,9 @@ EOF
 # build time never meets an unmet dependency.
 : >"$PKG/DEBIAN/conffiles"
 for _cf in /etc/systemd/zram-generator.conf /etc/sysctl.d/90-zram-emmc.conf \
-	/etc/initramfs-tools/conf.d/resume /etc/depthcharge-tools/config \
-	/etc/apt/sources.list.d/hayato.sources; do
+	/etc/initramfs-tools/conf.d/resume /etc/initramfs-tools/conf.d/hayato-compress \
+	/etc/systemd/journald.conf.d/90-hayato.conf /etc/systemd/system/tmp.mount.d/90-size.conf \
+	/etc/depthcharge-tools/config /etc/apt/sources.list.d/hayato.sources; do
 	[ -f "$PKG$_cf" ] && printf '%s\n' "$_cf" >>"$PKG/DEBIAN/conffiles"
 done
 
@@ -190,6 +221,11 @@ rmdir /etc/systemd/system/systemd-user-sessions.service.d 2>/dev/null || true
 
 if [ -f /etc/debian-aarch64-revision ]; then
 	sed -i "s|^version .*|version $VERSION|" /etc/debian-aarch64-revision
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+	systemctl enable fstrim.timer >/dev/null 2>&1 || true
+	systemctl disable e2scrub_reap.service e2scrub_all.timer >/dev/null 2>&1 || true
 fi
 
 _root_id="\$(stat -Lc %d:%i / 2>/dev/null || true)"

@@ -96,12 +96,16 @@ if command -v gpg >/dev/null 2>&1; then
 	printf 'test-passphrase-123\n' >"$_pass"
 	chmod 0600 "$_pass"
 	tar -czf - -C "$SRC" . | \
-		GNUPGHOME="$_gnupg_home" gpg --symmetric --cipher-algo AES256 --batch --yes \
+		GNUPGHOME="$_gnupg_home" gpg --symmetric --cipher-algo AES256 -z 0 --batch --yes \
 			--pinentry-mode loopback --passphrase-file "$_pass" \
 			-o "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null
-	assert_eq 0 "$?" "gpg encrypts backup archive with AES256"
+	assert_eq 0 "$?" "gpg encrypts backup archive with AES256 and -z 0"
 	! gzip -t "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null
 	assert_eq 0 "$?" "encrypted archive is not readable as raw gzip"
+	_peek="$(GNUPGHOME="$_gnupg_home" gpg --decrypt --batch --pinentry-mode loopback \
+		--passphrase-file "$_pass" "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null | \
+		tar -I 'gzip -dc' -xOf - --occurrence=1 ./etc/fstab 2>/dev/null)"
+	assert_contains "$_peek" "UUID=$ROOT_UUID" "encrypted fstab peek extracts root UUID with --occurrence=1"
 	GNUPGHOME="$_gnupg_home" gpg --decrypt --batch --pinentry-mode loopback \
 		--passphrase-file "$_pass" "$_gpg_dir/host-rootfs.tar.gz.gpg" 2>/dev/null | \
 		tar -xzf - -C "$_gpg_out"

@@ -143,7 +143,7 @@ archive() {
 		tar --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' \
 			--exclude-from="$EXCLFILE" --warning=no-file-changed \
 			-cpf - -C "$_dir" . | "$COMPRESS" | \
-			gpg --symmetric --cipher-algo AES256 --batch --yes \
+			gpg --symmetric --cipher-algo AES256 -z 0 --batch --yes \
 				--pinentry-mode loopback --passphrase-file "$_pass_file" \
 				-o "$_out"
 		_rc="${PIPESTATUS[0]}"

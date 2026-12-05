@@ -49,6 +49,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 	conff="$(dpkg-deb --ctrl-tarfile "$cdeb" | tar -xO ./conffiles)"
 	assert_contains "$conff" "/etc/sysctl.d/90-zram-emmc.conf" "sysctl tuning is a conffile"
 	assert_contains "$conff" "/etc/systemd/zram-generator.conf" "zram tuning is a conffile"
+	assert_contains "$conff" "/etc/initramfs-tools/conf.d/hayato-compress" "initramfs compression tuning is a conffile"
+	assert_contains "$conff" "/etc/systemd/journald.conf.d/90-hayato.conf" "journald tuning is a conffile"
+	assert_contains "$conff" "/etc/systemd/system/tmp.mount.d/90-size.conf" "tmp.mount size cap is a conffile"
 	assert_not_contains "$conff" "zz-hayato-boot" "the boot hooks are not conffiles"
 
 	bash "$ROOT/scripts/hayato-apt.sh" build-repo "$REPO_DIR" >/dev/null

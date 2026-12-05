@@ -121,14 +121,17 @@ if [ "$ENCRYPTED" = "yes" ]; then
 	fi
 fi
 
+DECOMPRESS="gzip -dc"
+command -v pigz >/dev/null 2>&1 && DECOMPRESS="pigz -dc"
+
 extract_archive() {
 	_arc="$1" _dest="$2"
 	shift 2
 	if [ "$ENCRYPTED" = "yes" ]; then
 		gpg --decrypt --batch --pinentry-mode loopback --passphrase-file "$_pass_file" "$_arc" |
-			tar -xzpf - -C "$_dest" "$@"
+			tar -I "$DECOMPRESS" -xpf - -C "$_dest" "$@"
 	else
-		tar -xpf "$_arc" -C "$_dest" "$@"
+		tar -I "$DECOMPRESS" -xpf "$_arc" -C "$_dest" "$@"
 	fi
 }
 
@@ -137,9 +140,9 @@ diff_archive() {
 	shift 2
 	if [ "$ENCRYPTED" = "yes" ]; then
 		gpg --decrypt --batch --pinentry-mode loopback --passphrase-file "$_pass_file" "$_arc" |
-			tar -dzpf - -C "$_dest" "$@"
+			tar -I "$DECOMPRESS" -dpf - -C "$_dest" "$@"
 	else
-		tar -dpf "$_arc" -C "$_dest" "$@"
+		tar -I "$DECOMPRESS" -dpf "$_arc" -C "$_dest" "$@"
 	fi
 }
 
@@ -172,11 +175,21 @@ BOOT_UUID="${BOOT_UUID:-}"
 BOOT_MP="/boot"
 SWAP_UUID=""
 if [ -z "$ROOT_UUID" ] || [ -z "$BOOT_UUID" ]; then
-	log "Reading the filesystem UUIDs from the /etc/fstab inside $HOST-rootfs.tar.gz"
+	log "Reading the filesystem UUIDs from the /etc/fstab inside $HOST-rootfs.tar.gz$_ext"
 	log "  (that scans the archive up to that file; ROOT_UUID/BOOT_UUID skip this step)"
 	_ftmp="$(mktemp)"
-	tar -xzOf "$ROOTFS_TAR" ./etc/fstab >"$_ftmp" 2>/dev/null ||
-		die "cannot read ./etc/fstab out of $ROOTFS_TAR"
+	if [ "$ENCRYPTED" = "yes" ]; then
+		set +e
+		gpg --decrypt --batch --pinentry-mode loopback --passphrase-file "$_pass_file" "$ROOTFS_TAR" 2>/dev/null |
+			tar -I "$DECOMPRESS" -xOf - --occurrence=1 ./etc/fstab >"$_ftmp" 2>/dev/null
+		_tar_rc="${PIPESTATUS[1]}"
+		set -e
+		[ "$_tar_rc" -eq 0 ] && [ -s "$_ftmp" ] ||
+			die "cannot read ./etc/fstab out of $ROOTFS_TAR"
+	else
+		tar -I "$DECOMPRESS" -xOf "$ROOTFS_TAR" --occurrence=1 ./etc/fstab >"$_ftmp" 2>/dev/null ||
+			die "cannot read ./etc/fstab out of $ROOTFS_TAR"
+	fi
 	[ -n "$ROOT_UUID" ] ||
 		ROOT_UUID="$(awk '$2 == "/" && $1 ~ /^UUID=/ { sub(/^UUID=/, "", $1); print $1; exit }' "$_ftmp")"
 	if awk '$2 == "/boot/efi" { found=1 } END { exit !found }' "$_ftmp"; then
@@ -285,7 +298,7 @@ if [ -n "$KPART_IMG" ]; then
 	log "Creating $BOOT_PART ($BOOT_FS, label pmOS_boot, UUID $BOOT_UUID)"
 	"mkfs.$BOOT_FS" -F -L pmOS_boot -U "$BOOT_UUID" "$BOOT_PART" >/dev/null
 	log "Creating $ROOT_PART (ext4, label pmOS_root, UUID $ROOT_UUID)"
-	mkfs.ext4 -F -L pmOS_root -U "$ROOT_UUID" "$ROOT_PART" >/dev/null
+	mkfs.ext4 -F -m 1 -E lazy_itable_init=0,lazy_journal_init=0 -L pmOS_root -U "$ROOT_UUID" "$ROOT_PART" >/dev/null
 else
 	case "$TARGET" in
 		*[0-9]) BOOT_PART="${TARGET}p1"; ROOT_PART="${TARGET}p2" ;;
@@ -298,7 +311,7 @@ else
 	else
 		"mkfs.$BOOT_FS" -F -L hayato_boot -U "$BOOT_UUID" "$BOOT_PART" >/dev/null
 	fi
-	mkfs.ext4 -F -L hayato_root -U "$ROOT_UUID" "$ROOT_PART" >/dev/null
+	mkfs.ext4 -F -m 1 -E lazy_itable_init=0,lazy_journal_init=0 -L hayato_root -U "$ROOT_UUID" "$ROOT_PART" >/dev/null
 fi
 
 for _p in "$BOOT_PART" "$ROOT_PART"; do
@@ -312,7 +325,7 @@ done
 
 MNT="$WORK_DIR/restore-mnt-$DEVICE"
 mkdir -p "$MNT"
-mount "$ROOT_PART" "$MNT"
+mount -o noatime,commit=60 "$ROOT_PART" "$MNT"
 
 log "Unpacking the root filesystem (this is the slow part)"
 extract_archive "$ROOTFS_TAR" "$MNT" --numeric-owner --acls --xattrs \

@@ -87,14 +87,14 @@ boot_layout_mount "$BLOCK" "$MNT"
 log "Copying the running system to $MNT"
 EXCLFILE="$WORK_DIR/install-excludes-$DEVICE.txt"
 install_write_excludes "$EXCLFILE" "$MNT"
-rsync -aHAX --one-file-system --delete \
+rsync -aHAX --inplace --one-file-system --delete \
 	--include=/var/cache/fontconfig/ --include=/var/cache/fontconfig/** \
 	--exclude-from="$EXCLFILE" \
 	/ "$MNT"/
 rm -f "$EXCLFILE"
 
 mkdir -p "$MNT/boot"
-rsync -aHAX --one-file-system --delete --exclude=/efi /boot/ "$MNT/boot"/
+rsync -aHAX --inplace --one-file-system --delete --exclude=/efi /boot/ "$MNT/boot"/
 
 # Those excludes are about *contents*, but the directories themselves are part
 # of a root filesystem: they are mount points, and the initramfs's run-init
