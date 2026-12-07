@@ -143,16 +143,18 @@ refuse mounted targets via `findmnt -rn -S`, require stopping `udisks2`, and nev
   (or reads `INSTALL_PASSWORD_FILE`) before erasing anything and refuses an empty one or the live
   default `debian` (`check_install_password`).
 - `/etc/hayato/default-password` (root:root `0644`, a one-line comment) means "the account still
-  has the live default password". `rootfs-setup.sh` creates it whenever it sets `USERPASS=debian`.
-  Installers never copy it to a target (`install-emmc.sh` removes it from the copy), and Settings'
-  "Change password" (hayato-desktop) deletes it after a successful `chpasswd`. The Settings SSH
-  warning reads it.
+  has the live passwordless/default login". `rootfs-setup.sh` defaults `USERPASS` to empty
+  (`passwd -d` so the live user `brunux` logs in by pressing Enter) and creates the marker
+  whenever `USERPASS` is empty or `debian`. Installers never copy it to a target
+  (`install-emmc.sh` removes it from the copy and writes a JSON `/etc/hayato/installation` marker
+  matching the Rust installer), and Settings' "Change password" (hayato-desktop) deletes it after a
+  successful `chpasswd`. The Settings SSH warning and Setup Assistant Finish guard read it.
 - Upgrades migrate older installs: the `hayato-core` postinst runs `migrate-live-sudoers.sh`, which,
   only when `/etc/hayato/installation` exists, removes every `sudoers.d` file whose only rule is the
   live rule (the legacy `99-<user>` included). Safety rail: if a member of `sudo` (or the `99-<user>`
   account) has no usable password (shadow hash empty, `!` or `*`), the file is kept with a warning,
   and `check-core.sh` WARNs instead of failing.
-- Threat model: the live image is a disposable demo with a known password (`debian`) and `ssh` off;
+- Threat model: the live image is a disposable demo with passwordless `brunux` login and `ssh` off;
   an installed system stores Wi-Fi PSKs, SSH keys and a trust store, so a user-level compromise
   must not be root without a prompt. Settings warns before enabling SSH while the default password
   is set (hayato-desktop). `check-core.sh` fails an installed system (`/etc/hayato/installation`)
