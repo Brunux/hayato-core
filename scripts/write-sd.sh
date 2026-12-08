@@ -10,6 +10,7 @@
 # Usage: write-sd.sh [DEVICE]     (default: /dev/mmcblk1)
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=/dev/null
 . "$BOOT_BACKEND"
 
 BLOCK="${1:-/dev/mmcblk1}"

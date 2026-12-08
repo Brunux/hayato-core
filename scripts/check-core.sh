@@ -367,6 +367,17 @@ if [ -z "$_missing_net" ]; then
 else
 	fail "network diagnostics missing:$_missing_net"
 fi
+if [ -r /proc/sys/net/ipv4/ping_group_range ]; then
+	read -r _pgr_lo _pgr_hi </proc/sys/net/ipv4/ping_group_range || true
+	if [ -n "${_pgr_lo:-}" ] && [ -n "${_pgr_hi:-}" ] &&
+		[ "$_pgr_lo" -le 1000 ] && [ "$_pgr_hi" -ge 1000 ]; then
+		ok "unprivileged ping enabled (net.ipv4.ping_group_range=$_pgr_lo $_pgr_hi)"
+	elif have getcap && getcap "$(command -v ping 2>/dev/null || echo /usr/bin/ping)" 2>/dev/null | grep -q 'cap_net_raw'; then
+		ok "ping carries cap_net_raw capability"
+	else
+		fail "unprivileged ping blocked (net.ipv4.ping_group_range=${_pgr_lo:-?} ${_pgr_hi:-?} and no cap_net_raw on ping; install /etc/sysctl.d/95-hayato-net.conf)"
+	fi
+fi
 if systemctl is-enabled ssh >/dev/null 2>&1; then
 	if systemctl is-active ssh >/dev/null 2>&1; then
 		info "remote login is enabled (ssh)"

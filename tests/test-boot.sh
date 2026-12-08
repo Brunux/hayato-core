@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC1090,SC2034
 # Boot sync and disk-safety witnesses: the kernel choice every backend shares,
 # the uefi rollback slot across repeated syncs, the zz-hayato-boot package hook
 # (ordering, stamp, failure path), the shared disk rails in lib-disk.sh and the

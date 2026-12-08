@@ -25,6 +25,7 @@
 # release notes. This script does not do it, because it does not know the card.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=/dev/null
 . "$BOOT_BACKEND"
 . "$(dirname "$0")/lib-dist.sh"
 

@@ -16,7 +16,7 @@ jobs:
             bash -n "$f"
           done
       - name: ShellCheck (errors)
-        run: shellcheck -S error scripts/*.sh boot/*.sh
+        run: shellcheck -S warning scripts/*.sh boot/*.sh
       - name: Unit tests for lib.sh, lib-dist.sh, lib-cgpt.sh and wifi.sh
         run: bash tests/run.sh
       - name: Loop-device backup/restore round-trip (root)

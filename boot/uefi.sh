@@ -24,6 +24,7 @@ _uefi_parts() {
 	[ -n "$EFI_PART" ] && [ -n "$ROOT_PART" ] || die "could not resolve UEFI partitions on $disk"
 	[ "$EFI_PART" != "$disk" ] && [ "$ROOT_PART" != "$disk" ] ||
 		die "refusing to operate on whole disk $disk"
+	# shellcheck disable=SC2034
 	BOOT_PART="$EFI_PART"
 }
 

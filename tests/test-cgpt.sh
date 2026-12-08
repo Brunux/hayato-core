@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # Unit tests for scripts/lib-cgpt.sh: the ChromeOS GPT geometry, partition
 # resolution and /etc/fstab. Block devices and cgpt/parted are shimmed so the
 # suite runs anywhere and asserts the arguments the helpers build, which is

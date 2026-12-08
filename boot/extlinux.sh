@@ -86,12 +86,10 @@ EOF
 boot_install() {
 	local rootfs="$1" _target="${2:-}" cmdline_extra="${3:-}"
 	local boot="$rootfs/boot"
-	local vmlinuz initrd cmdline rel dtb_rel=""
+	local cmdline rel dtb_rel=""
 
 	rel="$(boot_newest_kernel "$rootfs")" ||
 		die "no complete kernel (vmlinuz-*, initrd.img-*) in $boot"
-	vmlinuz="$boot/vmlinuz-$rel"
-	initrd="$boot/initrd.img-$rel"
 
 	cmdline="$(_boot_build_cmdline "$rootfs" "$cmdline_extra")"
 

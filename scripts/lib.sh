@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034
 # Common environment, paths, sub-project discovery, and helpers for hayato-core scripts.
 # Sourced by every script; does not execute anything directly.
 

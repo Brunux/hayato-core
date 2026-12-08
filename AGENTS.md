@@ -38,7 +38,9 @@ Wayland desktop, Rust `hayato` binaries, Sway configs, and themes belong in `hay
   alongside `<device>.img.xz` into `$OUTDIR` and records them in `SHA256SUMS`.
 - `hayato-core` declares `Depends` for the tools its scripts need (each one must also be in
   `packages/base.list`, because the image build installs it with `dpkg -i`), `Recommends` the
-  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl, resume, `hayato-compress`,
+  depthcharge tools, and lists user-tunable `/etc` files (zram, sysctl `90-zram-emmc.conf` +
+  `95-hayato-net.conf` setting `net.ipv4.ping_group_range = 0 2147483647` so unprivileged `ping`
+  never breaks when rootfs copies strip `cap_net_raw` xattrs, resume, `hayato-compress`,
   journald, `tmp.mount`, depthcharge-tools, `hayato.sources`) in `DEBIAN/conffiles`; the
   `zz-hayato-boot` hooks are not conffiles.
 - Signed upgrade chain: `hayato-apt upgrade-from-github` fails closed. It installs nothing unless

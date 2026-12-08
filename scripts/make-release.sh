@@ -12,6 +12,7 @@
 # image must not carry Wi-Fi PSKs, SSH host keys, or a fixed machine-id.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=/dev/null
 . "$BOOT_BACKEND"
 . "$(dirname "$0")/lib-dist.sh"
 

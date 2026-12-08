@@ -18,6 +18,7 @@
 # INSTALL_USER names the account (default: the user who ran sudo, else uid 1000).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=/dev/null
 . "$BOOT_BACKEND"
 
 BLOCK="${DEVICE_BLOCK:-${deviceinfo_install_target:-/dev/mmcblk0}}"

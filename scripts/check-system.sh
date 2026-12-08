@@ -53,6 +53,7 @@ if [ "$(id -u)" -eq 0 ] && [ -z "${_CHECK_SYSTEM_REEXEC:-}" ]; then
 		[ -n "$_sock" ] && _env="$_env SWAYSOCK=$(printf '%q' "$_sock")"
 		_pass=()
 		[ "$SUMMARY_ONLY" = 1 ] && _pass+=(--summary)
+		# shellcheck disable=SC2093
 		exec env _CHECK_SYSTEM_REEXEC=1 su - "$_user" -c \
 			"$_env $(printf '%q ' "$0" "${_pass[@]+"${_pass[@]}"}" "$@")"
 	done

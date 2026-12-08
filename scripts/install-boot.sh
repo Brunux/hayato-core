@@ -5,6 +5,7 @@
 # Usage: CONFIRM=yes /usr/libexec/hayato/install-boot.sh [ARGS...]
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=/dev/null
 . "$BOOT_BACKEND"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then

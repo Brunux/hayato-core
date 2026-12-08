@@ -48,6 +48,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 		"hayato-core Recommends the depthcharge tools"
 	conff="$(dpkg-deb --ctrl-tarfile "$cdeb" | tar -xO ./conffiles)"
 	assert_contains "$conff" "/etc/sysctl.d/90-zram-emmc.conf" "sysctl tuning is a conffile"
+	assert_contains "$conff" "/etc/sysctl.d/95-hayato-net.conf" "network ping sysctl is a conffile"
 	assert_contains "$conff" "/etc/systemd/zram-generator.conf" "zram tuning is a conffile"
 	assert_contains "$conff" "/etc/initramfs-tools/conf.d/hayato-compress" "initramfs compression tuning is a conffile"
 	assert_contains "$conff" "/etc/systemd/journald.conf.d/90-hayato.conf" "journald tuning is a conffile"
@@ -72,7 +73,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 
 	# upgrade-from-github fails closed on an unsigned release (A-012).
 	(
-		cd "$REPO_DIR"
+		cd "$REPO_DIR" || exit 1
 		sha256sum *.deb >SHA256SUMS
 	)
 	expect_status 1 "upgrade-from-github refuses a release without InRelease" \
@@ -129,7 +130,6 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 			up "$SIGNED" "$TMP/no-such-keyring.gpg"
 
 		tamper() {
-			local name="$1"
 			rm -rf "$TMP/tamper"
 			cp -a "$SIGNED" "$TMP/tamper"
 			eval "$2"
