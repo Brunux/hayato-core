@@ -76,6 +76,11 @@ iw
 # found" - which reads as a broken system rather than a missing package.
 iproute2
 iputils-ping
+# linux-sysctl-defaults: Recommended (not Depended) by iputils-ping on Debian
+# forky, so --no-install-recommends omits it. Ships /usr/lib/sysctl.d/50-default.conf:
+# net.ipv4.ping_group_range (unprivileged ping without cap_net_raw), fq_codel,
+# fs.protected_{symlinks,hardlinks,regular,fifos}, and vm.max_map_count=1048576.
+linux-sysctl-defaults
 
 # audio
 # alsa-utils provides /usr/sbin/alsactl. On card add, udev

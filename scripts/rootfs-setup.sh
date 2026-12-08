@@ -283,12 +283,6 @@ vm.dirty_background_bytes = 16777216
 vm.dirty_writeback_centisecs = 1500
 EOF
 
-# Allow unprivileged ICMP echo sockets (SOCK_DGRAM) so `ping` works cleanly
-# even if rootfs copies/installers do not preserve cap_net_raw file xattrs.
-cat >/etc/sysctl.d/95-hayato-net.conf <<'EOF'
-net.ipv4.ping_group_range = 0 2147483647
-EOF
-
 # MGLRU runtime tuning: protect active working sets from swap thrashing
 install -d /etc/tmpfiles.d
 cat >/etc/tmpfiles.d/mglru.conf <<'EOF'

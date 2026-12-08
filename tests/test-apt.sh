@@ -40,7 +40,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 	assert_contains "$(dpkg-deb -c "$cdeb")" "./usr/share/keyrings/hayato-archive-keyring.gpg" \
 		"hayato-core .deb ships the APT archive keyring"
 	ctrl="$(dpkg-deb -f "$cdeb" Depends)"
-	for dep in rsync e2fsprogs dosfstools parted kmod initramfs-tools gpgv; do
+	for dep in rsync e2fsprogs dosfstools parted kmod initramfs-tools gpgv linux-sysctl-defaults; do
 		assert_contains "$ctrl" "$dep" "hayato-core Depends on $dep"
 		assert_true "$dep (a Depends) is in packages/base.list" grep -qx "$dep" "$ROOT/packages/base.list"
 	done
@@ -48,7 +48,6 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 		"hayato-core Recommends the depthcharge tools"
 	conff="$(dpkg-deb --ctrl-tarfile "$cdeb" | tar -xO ./conffiles)"
 	assert_contains "$conff" "/etc/sysctl.d/90-zram-emmc.conf" "sysctl tuning is a conffile"
-	assert_contains "$conff" "/etc/sysctl.d/95-hayato-net.conf" "network ping sysctl is a conffile"
 	assert_contains "$conff" "/etc/systemd/zram-generator.conf" "zram tuning is a conffile"
 	assert_contains "$conff" "/etc/initramfs-tools/conf.d/hayato-compress" "initramfs compression tuning is a conffile"
 	assert_contains "$conff" "/etc/systemd/journald.conf.d/90-hayato.conf" "journald tuning is a conffile"

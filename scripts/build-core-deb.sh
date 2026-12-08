@@ -105,10 +105,6 @@ vm.dirty_background_bytes = 16777216
 vm.dirty_writeback_centisecs = 1500
 EOF
 
-cat >"$PKG/etc/sysctl.d/95-hayato-net.conf" <<'EOF'
-net.ipv4.ping_group_range = 0 2147483647
-EOF
-
 cat >"$PKG/etc/tmpfiles.d/mglru.conf" <<'EOF'
 w /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
 EOF
@@ -166,7 +162,7 @@ Maintainer: Hayato <maintainers@hayato.org>
 Installed-Size: $INSTALLED_SIZE
 Section: admin
 Priority: required
-Depends: rsync, e2fsprogs, dosfstools, parted, kmod, initramfs-tools, gpgv
+Depends: rsync, e2fsprogs, dosfstools, parted, kmod, initramfs-tools, gpgv, linux-sysctl-defaults
 Recommends: cgpt, vboot-kernel-utils, depthcharge-tools
 Homepage: https://github.com/Brunux/Hayato
 Description: Hayato core runtime helpers, boot backends, system tuning, and APT configuration
@@ -181,7 +177,6 @@ EOF
 # build time never meets an unmet dependency.
 : >"$PKG/DEBIAN/conffiles"
 for _cf in /etc/systemd/zram-generator.conf /etc/sysctl.d/90-zram-emmc.conf \
-	/etc/sysctl.d/95-hayato-net.conf \
 	/etc/initramfs-tools/conf.d/resume /etc/initramfs-tools/conf.d/hayato-compress \
 	/etc/systemd/journald.conf.d/90-hayato.conf /etc/systemd/system/tmp.mount.d/90-size.conf \
 	/etc/depthcharge-tools/config /etc/apt/sources.list.d/hayato.sources; do

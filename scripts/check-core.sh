@@ -375,7 +375,14 @@ if [ -r /proc/sys/net/ipv4/ping_group_range ]; then
 	elif have getcap && getcap "$(command -v ping 2>/dev/null || echo /usr/bin/ping)" 2>/dev/null | grep -q 'cap_net_raw'; then
 		ok "ping carries cap_net_raw capability"
 	else
-		fail "unprivileged ping blocked (net.ipv4.ping_group_range=${_pgr_lo:-?} ${_pgr_hi:-?} and no cap_net_raw on ping; install /etc/sysctl.d/95-hayato-net.conf)"
+		fail "unprivileged ping blocked (net.ipv4.ping_group_range=${_pgr_lo:-?} ${_pgr_hi:-?} and no cap_net_raw on ping; install linux-sysctl-defaults)"
+	fi
+fi
+if [ -r /proc/sys/fs/protected_symlinks ] && [ -r /proc/sys/fs/protected_hardlinks ]; then
+	if [ "$(cat /proc/sys/fs/protected_symlinks)" = 1 ] && [ "$(cat /proc/sys/fs/protected_hardlinks)" = 1 ]; then
+		ok "kernel symlink/hardlink protections enabled (linux-sysctl-defaults)"
+	else
+		warn "kernel symlink/hardlink protections are disabled (install linux-sysctl-defaults)"
 	fi
 fi
 if systemctl is-enabled ssh >/dev/null 2>&1; then
